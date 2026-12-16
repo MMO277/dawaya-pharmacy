@@ -269,7 +269,7 @@ export default function App() {
         {tab === 'account' && (
           <Account
             logo={pharmacyLogo} setLogo={setPharmacyLogo} retention={retention} setRetention={setRetention}
-            linkMethod={linkMethod} setLinkMethod={setLinkMethod} prep={prep} setPrep={setPrep} toast={toast}
+            linkMethod={linkMethod} setLinkMethod={setLinkMethod} prep={prep} setPrep={setPrep} toast={toast} pharmacyId={pharmacyId}
           />
         )}
         {tab === 'admin' && role === 'owner' && <Admin joins={joins} setJoins={setJoins} orders={orders} toast={toast} />}
@@ -722,9 +722,9 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
   );
 }
 
-function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMethod, prep, setPrep, toast }: {
+function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMethod, prep, setPrep, toast, pharmacyId }: {
   logo: string; setLogo: (s: string) => void; retention: 12 | 24; setRetention: (n: 12 | 24) => void;
-  linkMethod: string; setLinkMethod: (s: string) => void; prep: number; setPrep: (n: number) => void; toast: (m: string) => void;
+  linkMethod: string; setLinkMethod: (s: string) => void; prep: number; setPrep: (n: number) => void; toast: (m: string) => void; pharmacyId?: string;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const uploadLogo = (file: File) => {
@@ -782,11 +782,7 @@ function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMe
             </button>
           ))}
         </div>
-        <div className="row wrap">
-          <button className="primary" onClick={() => toast('لسه مفيش ربط فعلي بسيستم الصيدلية. اختار طريقة الربط وهنفعّلها مع صيدليتك.')}>اختبار الاتصال</button>
-          <span className="pill">آخر مزامنة: لسه مفيش</span>
-          <span className="pill">API key خاص بالصيدلية + Webhook للطلبات</span>
-        </div>
+        <LinkSettings pharmacyId={pharmacyId} linkMethod={linkMethod} toast={toast} />
       </article>
 
       <article className="card">
@@ -800,6 +796,104 @@ function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMe
         </ul>
       </article>
     </section>
+  );
+}
+
+// ---- Pharmacy-system linking: per-pharmacy API/Webhook settings ----
+// Settings + key HASH are stored in commercePharmacyPrivate/{pharmacyId}.linking
+// (same private doc as inventory). The plaintext API key is shown once at
+// generation and never stored. Connection test calls the pharmacy system's
+// own /health (and webhook ping) directly from the browser.
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function newApiKey(): string {
+  const bytes = new Uint8Array(24); crypto.getRandomValues(bytes);
+  return 'dwk_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function LinkSettings({ pharmacyId, linkMethod, toast }: { pharmacyId?: string; linkMethod: string; toast: (m: string) => void }) {
+  const [apiBaseUrl, setApiBaseUrl] = useState(() => load('dp-link-api', ''));
+  const [webhookUrl, setWebhookUrl] = useState(() => load('dp-link-webhook', ''));
+  const [keyLast4, setKeyLast4] = useState(() => load('dp-link-key4', ''));
+  const [freshKey, setFreshKey] = useState('');
+  const [lastSync, setLastSync] = useState(() => load('dp-link-sync', ''));
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState('');
+
+  useEffect(() => { save('dp-link-api', apiBaseUrl); }, [apiBaseUrl]);
+  useEffect(() => { save('dp-link-webhook', webhookUrl); }, [webhookUrl]);
+
+  const persist = async (extra: Record<string, unknown>) => {
+    if (!pharmacyId) return;
+    await setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId),
+      { pharmacyId, linking: { method: linkMethod, apiBaseUrl, webhookUrl, keyLast4, lastSync, ...extra }, updatedAt: Date.now() },
+      { merge: true }).catch(() => toast('اتحفظ محليًا، ومزامنة Firestore محتاجة مراجعة الصلاحيات.'));
+  };
+  const generateKey = async () => {
+    const key = newApiKey(); const hash = await sha256Hex(key);
+    setFreshKey(key); setKeyLast4(key.slice(-4)); save('dp-link-key4', key.slice(-4));
+    await persist({ keyHash: hash, keyLast4: key.slice(-4), keyCreatedAt: Date.now() });
+    toast('اتولّد مفتاح API خاص بصيدليتك. انسخه دلوقتي، مش هيظهر تاني.');
+  };
+  const testConnection = async () => {
+    if (!apiBaseUrl.trim() && !webhookUrl.trim()) { toast('حط عنوان API سيستم الصيدلية أو رابط Webhook الأول.'); return; }
+    setTesting(true); setTestResult('');
+    const results: string[] = [];
+    const timed = async (url: string, init: RequestInit) => {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+      try { return await fetch(url, { ...init, signal: ctl.signal }); } finally { clearTimeout(t); }
+    };
+    if (apiBaseUrl.trim()) {
+      const url = apiBaseUrl.replace(/\/+$/, '') + '/health';
+      try {
+        const r = await timed(url, { headers: freshKey ? { Authorization: `Bearer ${freshKey}` } : {} });
+        results.push(`API /health: رد ${r.status}${r.ok ? ' — شغال' : ''}`);
+        if (r.ok) { const now = new Date().toLocaleString('ar-EG'); setLastSync(now); save('dp-link-sync', now); }
+      } catch (e: any) {
+        results.push(`API /health: مفيش رد (${e?.name === 'AbortError' ? 'مهلة 8 ثواني' : 'شبكة/CORS'}). اتأكد إن السيستم شغال وبيسمح بطلبات من دومين دوايا صيدليات.`);
+      }
+    }
+    if (webhookUrl.trim()) {
+      try {
+        const r = await timed(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'dawaya.ping', pharmacyId: pharmacyId || null, at: Date.now() }) });
+        results.push(`Webhook ping: رد ${r.status}${r.ok ? ' — بيستقبل' : ''}`);
+      } catch (e: any) {
+        results.push(`Webhook ping: مفيش رد (${e?.name === 'AbortError' ? 'مهلة 8 ثواني' : 'شبكة/CORS'}).`);
+      }
+    }
+    setTestResult(results.join(' · ')); setTesting(false);
+    await persist({ lastTestAt: Date.now(), lastTestResult: results.join(' | ') });
+  };
+  return (
+    <div>
+      <div className="grid">
+        <label>عنوان API سيستم الصيدلية (Base URL)
+          <input dir="ltr" placeholder="https://pharmacy.example.com/api" value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} /></label>
+        <label>رابط Webhook استقبال الطلبات عند الصيدلية
+          <input dir="ltr" placeholder="https://pharmacy.example.com/dawaya/webhook" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} /></label>
+      </div>
+      <div className="row wrap">
+        <button onClick={generateKey}>{keyLast4 ? 'توليد مفتاح API جديد (يلغي القديم)' : 'توليد مفتاح API خاص بالصيدلية'}</button>
+        {keyLast4 && <span className="pill">المفتاح الحالي بينتهي بـ ••••{keyLast4}</span>}
+        <button className="primary" disabled={testing} onClick={testConnection}>{testing ? 'بيختبر…' : 'اختبار الاتصال'}</button>
+        <button onClick={() => { persist({}); toast(pharmacyId ? 'اتحفظت إعدادات الربط لصيدليتك.' : 'اتحفظت محليًا.'); }}>حفظ إعدادات الربط</button>
+        <span className="pill">آخر مزامنة ناجحة: {lastSync || 'لسه مفيش'}</span>
+      </div>
+      {freshKey && <p className="pill" dir="ltr" style={{ wordBreak: 'break-all' }}>{freshKey}</p>}
+      {freshKey && <p className="muted">انسخ المفتاح وحطه في سيستم الصيدلية كـ Authorization: Bearer. بيظهر مرة واحدة بس، وعندنا محفوظ بصمته المشفرة مش المفتاح نفسه.</p>}
+      {testResult && <p className="muted">{testResult}</p>}
+      <details>
+        <summary>مواصفة نقاط المزامنة (للمبرمج بتاع سيستم الصيدلية)</summary>
+        <ul dir="ltr" style={{ textAlign: 'left' }}>
+          <li>GET {'{apiBaseUrl}'}/health — connection test, 200 OK.</li>
+          <li>POST {'{webhookUrl}'} — Dawaya sends order events: order.created / order.accepted / order.rejected / stock.deduct / stock.restore, header Authorization: Bearer {'{apiKey}'}.</li>
+          <li>POST /api/pharmacy/inventory — pharmacy system pushes inventory {'{items:[{barcode,name,ingredient,price,qty}]}'} with its API key (backend endpoint, see LINKING_API.md).</li>
+          <li>GET /api/pharmacy/orders — pharmacy system pulls pending orders with its API key (backend endpoint).</li>
+        </ul>
+        <p className="muted">اختبار الاتصال والبينج شغالين من التطبيق دلوقتي. استقبال دفع المخزون وبعت أحداث الطلبات من السيرفر محتاج Backend (Cloudflare Worker / Firebase Functions) بمفتاح خدمة، ومواصفته جاهزة في LINKING_API.md في الريبو.</p>
+      </details>
+    </div>
   );
 }
 
