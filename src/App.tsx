@@ -304,12 +304,10 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
         try {
           const result = await FirebaseAuthentication.signInWithGoogle();
           const idToken = result.credential?.idToken;
-          if (!idToken) throw new Error('لم يصل رمز Google، حاول مرة أخرى');
+          if (!idToken) throw Object.assign(new Error('native-no-id-token'),{code:'native/no-id-token'});
           await signInWithCredential(auth, WebGoogleAuthProvider.credential(idToken));
         } catch (nativeErr: any) {
-          // Native plugin can fail in remote-bundle WebView; fall back to web flow on authorized domain.
-          try { await signInWithPopup(auth, googleProvider); }
-          catch { await signInWithRedirect(auth, googleProvider); }
+          setAuthError(authErrMsg(nativeErr));
         }
       } else {
         await signInWithPopup(auth, googleProvider);
@@ -335,7 +333,7 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           <button className="google-btn" disabled={busy} onClick={google}>
             <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'} <span aria-hidden="true">←</span>
           </button>
-          <p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
+          <p className="login-note">نسخة 2026-12-16-1835 • </p><p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
           <div className="login-features">
             <div><UnslopIcon name="bell" size={20} /><b>تنبيه فوري بكل طلب</b></div>
             <div><UnslopIcon name="chat" size={20} /><b>شات وروشتات وبدائل</b></div>
