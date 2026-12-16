@@ -72,7 +72,15 @@ function authErrMsg(e: any): string {
   if (code.includes('unauthorized-domain')) return 'الدومين ده لسه مش مضاف في Firebase: Authentication ← Settings ← Authorized domains ← أضف dawaya-pharmacy.pages.dev';
   if (code.includes('popup-closed') || code.includes('cancelled')) return 'اتقفلت نافذة تسجيل Google قبل ما تكمل.';
   if (code.includes('popup-blocked')) return 'المتصفح منع النافذة المنبثقة، هنحوّلك لصفحة Google.';
-  return 'حصلت مشكلة في تسجيل Google، جرّب تاني.';
+  return 'حصلت مشكلة في تسجيل Google، جرّب تاني.' + (code ? ` (${code})` : '');
+}
+
+// Sign out of BOTH layers: web Firebase session and native Google/Firebase
+// session. Signing out of web only left a stale native session, so the next
+// sign-in failed with a generic error.
+async function signOutEverywhere() {
+  try { if (Capacitor.isNativePlatform()) await FirebaseAuthentication.signOut(); } catch { /* ignore */ }
+  await signOut(auth).catch(() => {});
 }
 
 export default function App() {
@@ -186,7 +194,7 @@ export default function App() {
 
   if (authLoading) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز دوايا صيدليات</p><div className="splash-progress"><i /></div></main>;
   if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} />;
-  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }} toast={toast} notice={notice} />;
+  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOutEverywhere(); setRole('guest'); }} toast={toast} notice={notice} />;
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new').length },
@@ -215,7 +223,7 @@ export default function App() {
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
           {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : <><UnslopIcon name="lock" size={15} /> إدارة دوايا</>}</button>}
-          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
+          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={async () => { await signOutEverywhere(); setRole('guest'); }}>خروج</button>
         </div>
       </header>
 
@@ -277,6 +285,13 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
     try {
       if (Capacitor.isNativePlatform()) {
         // Native account-chooser bottom sheet inside the app, no browser.
+        // If a stale native session exists while web session is gone (old
+        // builds lost web persistence), clear it first — signing in again
+        // on top of it errored out.
+        try {
+          const cur = await FirebaseAuthentication.getCurrentUser();
+          if (cur?.user) await FirebaseAuthentication.signOut();
+        } catch { /* no native session */ }
         const result = await FirebaseAuthentication.signInWithGoogle();
         const idToken = result.credential?.idToken;
         if (!idToken) throw new Error('لم يصل رمز Google، حاول مرة أخرى');
