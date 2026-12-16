@@ -219,3 +219,19 @@ button.primary{background:linear-gradient(120deg,#008b99,#00bfd0)}
 .app{max-width:1080px}
 @media(max-width:760px){.top-actions{flex:1 1 100%}.op-switch{order:3;flex:1 1 100%;justify-content:center}.tabs{display:none}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* Unslop enterprise medical pass — palette #0D1F38/#138866/#0097A7/#CFD29D, zero emojis */
+:root{--navy:#0d1f38;--ink:#0d1f38;--blue:#0097a7;--teal:#0097a7;--teal-dark:#138866;--ok:#138866;--line:#d7e3e6}
+.card{border-radius:14px;box-shadow:0 4px 16px rgba(13,31,56,.05)}
+button{border-radius:10px}
+button.primary{background:linear-gradient(135deg,#138866,#0097a7)}
+.nav-icon{display:inline-flex;color:currentColor}
+.bottom-nav button.active .nav-icon{color:#138866}
+.login-features div,.float-chip,.glass-pill{display:flex;align-items:center;gap:8px}
+.login-features svg{color:#cfd29d;flex:none}
+.float-chip svg{color:#138866;flex:none}
+.glass-pill svg{color:#cfd29d}
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;color:#0d1f38}
+.admin-pill{display:inline-flex;align-items:center;gap:6px}
+.emergency{display:inline-flex;align-items:center;gap:8px}
+.word-pill{background:#cfd29d;color:#0d1f38!important}

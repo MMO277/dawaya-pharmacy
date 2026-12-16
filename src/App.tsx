@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { UnslopIcon } from './UnslopIcons';
 import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, type User } from './firebase';
 
 /*
@@ -240,10 +241,10 @@ export default function App() {
             ))}
           </div>
           <button className="icon-btn" aria-label="التنبيهات" onClick={() => setShowNotifs(!showNotifs)}>
-            🔔{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
+            <UnslopIcon name="bell" size={19} />{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
-          {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : '🔒 إدارة دوايا'}</button>}
+          {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : <><UnslopIcon name="lock" size={15} /> إدارة دوايا</>}</button>}
           <button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
         </div>
       </header>
@@ -289,7 +290,7 @@ export default function App() {
       <nav className="bottom-nav" aria-label="تنقل سفلي">
         {tabs.slice(0, 6).map((t) => (
           <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
-            <span className="nav-icon">{{orders:'🧾',messages:'💬',inventory:'📦',discount:'🏷️',reports:'📊',account:'👤',admin:'🛡️'}[t.id]}</span>
+            <span className="nav-icon"><UnslopIcon name={{orders:'clipboard',messages:'chat',inventory:'package',discount:'tag',reports:'chart',account:'user',admin:'shield'}[t.id]} size={20} /></span>
             <span>{{orders:'الطلبات',messages:'الرسائل',inventory:'المخزون',discount:'الخصم',reports:'تقارير',account:'الحساب',admin:'الإدارة'}[t.id]}</span>{!!t.badge && <em>{t.badge}</em>}
           </button>
         ))}
@@ -316,7 +317,7 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
       <section className="login-wrap">
         <div className="login-copy stagger">
           <div className="login-brand"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><div><strong>دوايا <span className="word-pill">صيدليات</span></strong><small>لوحة تحكم الصيدليات الشريكة في دوايا</small></div></div>
-          <p className="glass-pill">✦ الدخول للصيدليات المعتمدة من إدارة دوايا بس</p>
+          <p className="glass-pill"><UnslopIcon name="shield" size={15} /> الدخول للصيدليات المعتمدة من إدارة دوايا بس</p>
           <h1>صيدليتك على دوايا،<br /><span>من أول طلب لحد باب العميل</span></h1>
           <p className="login-sub">سجل دخول بنفس حساب Google اللي مسجل بيه في تطبيق دوايا، وهتلاقي طلبات عملائك والروشتات والشات والمخزون والتقارير في مكان واحد.</p>
           {authError && <div className="auth-error" role="alert">{authError}</div>}
@@ -325,9 +326,9 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           </button>
           <p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
           <div className="login-features">
-            <div>🔔<b>تنبيه فوري بكل طلب</b></div>
-            <div>💬<b>شات وروشتات وبدائل</b></div>
-            <div>🛡️<b>موافقة الإدارة بس</b></div>
+            <div><UnslopIcon name="bell" size={20} /><b>تنبيه فوري بكل طلب</b></div>
+            <div><UnslopIcon name="chat" size={20} /><b>شات وروشتات وبدائل</b></div>
+            <div><UnslopIcon name="shield" size={20} /><b>موافقة الإدارة بس</b></div>
           </div>
         </div>
         <div className="phone-preview float-a" aria-hidden="true">
@@ -338,8 +339,8 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           <div className="row"><button className="primary grow">اقبل وابدأ التجهيز</button><button className="danger-btn">ارفض</button></div></div>
           <p className="phone-chat">العميل بيكلمك جوه الطلب نفسه، والبديل والتسعير بيوصلوه على طول.</p>
           <small className="phone-caption">معاينة حية لشكل الداشبورد بعد تسجيل الدخول</small>
-          <span className="float-chip chip-a">🔔 طلب جديد وصل صيدليتك</span>
-          <span className="float-chip chip-b">✅ الروشتة اتسعّرت واتبعتت للعميل</span>
+          <span className="float-chip chip-a"><UnslopIcon name="bell" size={15} /> طلب جديد وصل صيدليتك</span>
+          <span className="float-chip chip-b"><UnslopIcon name="check" size={15} /> الروشتة اتسعّرت واتبعتت للعميل</span>
         </div>
       </section>
     </main>
@@ -424,7 +425,7 @@ function Orders({ orders, setOrders, items, setItems, openState, prep, toast, go
             <p className="muted">{o.area} · {o.distanceKm} كم · وصول تقديري {eta(o.distanceKm)} · {o.createdAt}
               {o.status === 'new' && <> · <b>فاضل {o.minutesLeft} دقائق للقبول</b> وبعدها يتحول تلقائيًا وتوصل إنذار للإدارة</>}</p>
             <ul>{o.lines.map((l) => <li key={l.itemId}>{l.name} × {l.qty} — {egp(l.price * l.qty)}</li>)}</ul>
-            <p><strong>الإجمالي: {egp(total(o))}</strong>{o.discount && <> · كود {o.discount}</>}{o.rating && <> · تقييم العميل {'★'.repeat(o.rating)}</>}</p>
+            <p><strong>الإجمالي: {egp(total(o))}</strong>{o.discount && <> · كود {o.discount}</>}{o.rating && <> · تقييم العميل {o.rating} / 5</>}</p>
             {o.rx && <p className="pill warn">روشتة + بطاقة: {o.verified === 'approved' ? 'اتحقق والاسم مطابق' : o.verified === 'rejected' ? 'اترفض التحقق' : 'مستني تحقق صاحب الصيدلية من تطابق الاسم'}</p>}
             {o.alternative && <p className="pill">بديل مقترح: {o.alternative.to} بدل {o.alternative.from} بسعر {egp(o.alternative.price)} — {o.alternative.state === 'waiting' ? 'مستني موافقة العميل الصريحة' : o.alternative.state}</p>}
             <div className="row wrap">
@@ -630,7 +631,7 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
             <button className="primary" onClick={() => toast('طلب تجريبي: يوصل للصيدلية، والقبول يخصم العلب ويزامن سيستمها.')}>إرسال طلب تجريبي</button>
           </>
         )}
-        <button className="emergency" onClick={() => toast('طوارئ: أقرب صيدلية مفتوحة على بعد 1.2 كم، وصول تقديري 20–30 دقيقة.')}>🚨 طوارئ — أقرب صيدلية مفتوحة</button>
+        <button className="emergency" onClick={() => toast('طوارئ: أقرب صيدلية مفتوحة على بعد 1.2 كم، وصول تقديري 20–30 دقيقة.')}><UnslopIcon name="activity" size={17} /> طوارئ — أقرب صيدلية مفتوحة</button>
       </article>
     </section>
   );
@@ -690,7 +691,7 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
         <div><strong>{orders.length}</strong><span>طلبات</span></div>
         <div><strong>{egp(sales)}</strong><span>مبيعات متسلمة</span></div>
         <div><strong>{orders.filter((o) => o.status === 'rejected' || o.status === 'rerouted').length}</strong><span>مرفوض/متحول</span></div>
-        <div><strong>{ratings.length ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1) : '—'} ★</strong><span>تقييم العملاء</span></div>
+        <div><strong>{ratings.length ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1) : '—'}</strong><span>تقييم العملاء</span></div>
       </div>
       <article className="card">
         <h3>مبيعات آخر 7 أيام</h3>
