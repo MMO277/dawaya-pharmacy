@@ -230,7 +230,7 @@ export default function App() {
           {pharmacyLogo && <img className="ph-logo" src={pharmacyLogo} alt="لوجو الصيدلية" />}
           <div>
             <strong>دوايا <span className="word-pill">صيدليات</span></strong>
-            <small>{role === 'owner' ? 'حساب صاحب المنصة — الإدارة ظاهرة ليك إنت بس' : `صيدلية النور · مدينة نصر · ${orders.filter((o) => o.status === 'new').length} طلب جديد`}</small>
+            <small>{user?.displayName || 'مصطفى محمد'}</small>
           </div>
         </div>
         <div className="top-actions">
@@ -245,11 +245,12 @@ export default function App() {
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
           {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : <><UnslopIcon name="lock" size={15} /> إدارة دوايا</>}</button>}
-          <button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
+          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
         </div>
       </header>
 
       
+      <button className="open-bar" onClick={() => setOpenState(openState === 'open' ? 'closed' : 'open')}><span className={openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />{openState === 'open' ? 'مفتوحة — بيستقبل طلبات' : openState === 'busy' ? 'مشغولة — وقت تجهيز أطول' : 'مغلقة مؤقتًا'}</button>
       {notice && <div className="toast" role="status">{notice}</div>}
 
       {showNotifs && (
@@ -273,7 +274,7 @@ export default function App() {
       </nav>
 
       <main className="content">
-        {tab === 'orders' && <Orders orders={orders} setOrders={setOrders} items={items} setItems={setItems} openState={openState} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
+        {tab === 'orders' && <Orders orders={orders} setOrders={setOrders} items={items} setItems={setItems} openState={openState} setOpenState={setOpenState} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
         {tab === 'messages' && <Messages threads={threads} setThreads={setThreads} retention={retention} toast={toast} orders={orders} setOrders={setOrders} />}
         {tab === 'inventory' && <Inventory items={items} setItems={setItems} toast={toast} pricesUploaded={pricesUploaded} setPricesUploaded={setPricesUploaded} />}
         {tab === 'discount' && <Discounts discounts={discounts} setDiscounts={setDiscounts} toast={toast} />}
@@ -376,9 +377,9 @@ function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: 
   );
 }
 
-function Orders({ orders, setOrders, items, setItems, openState, prep, toast, goMessages }: {
+function Orders({ orders, setOrders, items, setItems, openState, setOpenState, prep, toast, goMessages }: {
   orders: Order[]; setOrders: (o: Order[]) => void; items: Item[]; setItems: (i: Item[]) => void;
-  openState: string; prep: number; toast: (m: string) => void; goMessages: () => void;
+  openState: string; setOpenState: (s: 'open'|'busy'|'closed') => void; prep: number; toast: (m: string) => void; goMessages: () => void;
 }) {
   const total = (o: Order) => o.lines.reduce((a, l) => a + l.price * l.qty, 0);
   const act = (o: Order, status: OrderStatus) => {
@@ -413,10 +414,21 @@ function Orders({ orders, setOrders, items, setItems, openState, prep, toast, go
         <button className="primary" onClick={demoOrder}>محاكاة طلب جديد</button>
       </div>
       <div className="kpis">
-        <div><strong>{orders.filter((o) => o.status === 'new').length}</strong><span>طلب جديد</span></div>
-        <div><strong>{orders.filter((o) => ['accepted', 'preparing', 'delivery'].includes(o.status)).length}</strong><span>قيد التنفيذ</span></div>
-        <div><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>مبيعات متسلمة</span></div>
-        <div><strong>{prep} دقيقة</strong><span>وقت التجهيز المعلن</span></div>
+        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new').length}</strong><span>طلبات جديدة مستنية</span></div>
+        <div><i className="kpi-icon"><UnslopIcon name="clipboard" size={20} /></i><strong>{orders.length}</strong><span>طلبات النهاردة</span></div>
+        <div><i className="kpi-icon"><UnslopIcon name="chart" size={20} /></i><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>إيراد النهاردة</span></div>
+        <div><i className="kpi-icon"><UnslopIcon name="calc" size={20} /></i><strong>{orders.length ? egp(Math.round(orders.reduce((a, o) => a + total(o), 0) / orders.length)) : '—'}</strong><span>متوسط قيمة الطلب</span></div>
+      </div>
+      <section className="card operating-card">
+        <h3>حالة التشغيل دلوقتي</h3>
+        <div className="op-options">
+          {([['open','مفتوحة','بيستقبل طلبات عادي'],['busy','مشغولة','وقت تجهيز أطول باين للعميل'],['closed','مغلقة مؤقتًا','مخفية/مقفولة عند العميل']] as const).map(([v,l,d]) => (
+            <button key={v} className={openState === v ? 'active' : ''} onClick={() => { setOpenState(v); toast(`حالة التشغيل: ${l}`); }}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
+          ))}
+        </div>
+        <p className="muted">وقت التجهيز المعلن: {prep} دقيقة</p>
+      </section>
+      <div className="kpis" style={{display:'none'}}>
       </div>
       <div className="grid">
         {orders.map((o) => (
