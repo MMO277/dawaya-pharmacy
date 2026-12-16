@@ -145,7 +145,7 @@ export default function App() {
   const [linkMethod, setLinkMethod] = useState(() => load('dp-link', 'excel'));
   const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', true));
 
-  useEffect(() => { const t = setTimeout(() => setSplash(false), 1900); return () => clearTimeout(t); }, []);
+  useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
   useEffect(() => {
     getRedirectResult(auth).catch((e: any) => setAuthError(authErrMsg(e)));
     const unsub = onAuthStateChanged(auth, async (u) => {
@@ -203,11 +203,11 @@ export default function App() {
     <main className="splash">
       <img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
       <h1>دوايا <span>صيدليات</span></h1>
-      <p>تطبيق الصيدليات الشريكة</p>
+      <p>تطبيق الصيدليات الشريكة في دوايا</p><div className="splash-progress"><i /></div>
     </main>
   );
 
-  if (authLoading) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز تسجيل الدخول…</p></main>;
+  if (authLoading) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز دوايا صيدليات</p><div className="splash-progress"><i /></div></main>;
   if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} />;
   if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }} toast={toast} notice={notice} />;
 
@@ -228,26 +228,27 @@ export default function App() {
           <img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
           {pharmacyLogo && <img className="ph-logo" src={pharmacyLogo} alt="لوجو الصيدلية" />}
           <div>
-            <strong>دوايا <span>صيدليات</span></strong>
-            <small>{`${user?.displayName || user?.email || ''} · ${role === 'owner' ? 'صاحب المنصة' : 'صيدلية معتمدة'}`}</small>
+            <strong>دوايا <span className="word-pill">صيدليات</span></strong>
+            <small>{role === 'owner' ? 'حساب صاحب المنصة — الإدارة ظاهرة ليك إنت بس' : `صيدلية النور · مدينة نصر · ${orders.filter((o) => o.status === 'new').length} طلب جديد`}</small>
           </div>
         </div>
         <div className="top-actions">
-          <label className="state-select">الاستقبال
-            <select value={openState} onChange={(e) => setOpenState(e.target.value as typeof openState)}>
-              <option value="open">مفتوح</option><option value="busy">مشغول</option><option value="closed">مقفول</option>
-            </select>
-          </label>
+          <div className="op-switch" role="group" aria-label="حالة الاستقبال">
+            <span className={openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />
+            {([['open','مفتوحة'],['busy','مشغولة'],['closed','مغلقة مؤقتًا']] as const).map(([v,l]) => (
+              <button key={v} className={openState === v ? 'active' : ''} onClick={() => setOpenState(v)}>{l}</button>
+            ))}
+          </div>
           <button className="icon-btn" aria-label="التنبيهات" onClick={() => setShowNotifs(!showNotifs)}>
             🔔{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
-          {role === 'owner' && <button className="primary" onClick={() => setTab('admin')}>🛡️ الإدارة العليا</button>}
+          {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : '🔒 إدارة دوايا'}</button>}
           <button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
         </div>
       </header>
 
-      <div className="sim-pill">مسجل بـ Google على نفس Firebase بتاع دوايا · البيانات التشغيلية لسه محلية</div>
+      
       {notice && <div className="toast" role="status">{notice}</div>}
 
       {showNotifs && (
@@ -289,7 +290,7 @@ export default function App() {
         {tabs.slice(0, 6).map((t) => (
           <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
             <span className="nav-icon">{{orders:'🧾',messages:'💬',inventory:'📦',discount:'🏷️',reports:'📊',account:'👤',admin:'🛡️'}[t.id]}</span>
-            <span>{t.label.replace(' والروشتات', '')}</span>{!!t.badge && <em>{t.badge}</em>}
+            <span>{{orders:'الطلبات',messages:'الرسائل',inventory:'المخزون',discount:'الخصم',reports:'تقارير',account:'الحساب',admin:'الإدارة'}[t.id]}</span>{!!t.badge && <em>{t.badge}</em>}
           </button>
         ))}
       </nav>
@@ -310,33 +311,40 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
     } finally { setBusy(false); }
   };
   return (
-    <main className="login">
-      <section className="login-card">
-        <img className="login-logo" src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
-        <h1>دوايا <span>صيدليات</span></h1>
-        <p>تطبيق الصيدليات الشريكة — نفس حساب Google بتاع دوايا الأساسي، والدور اللي صاحب المنصة يديهولك يفتح داشبورد صيدليتك على طول.</p>
-        <div className="preview" aria-hidden="true">
-          <div className="preview-card float-a"><b>طلب جديد DW-1001</b><span>أحمد محمود · مدينة نصر</span><em>مستني قبول · 4 دقائق</em></div>
-          <div className="preview-row">
-            <div className="preview-mini float-b"><strong>2</strong><span>طلب جديد</span></div>
-            <div className="preview-mini float-c"><strong>4.9 ★</strong><span>تقييم الصيدلية</span></div>
-            <div className="preview-mini float-b"><strong>مفتوح</strong><span>استقبال الطلبات</span></div>
+    <main className="login hero-bg">
+      <div className="glow-orb a" /><div className="glow-orb b" />
+      <section className="login-wrap">
+        <div className="login-copy stagger">
+          <div className="login-brand"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><div><strong>دوايا <span className="word-pill">صيدليات</span></strong><small>لوحة تحكم الصيدليات الشريكة في دوايا</small></div></div>
+          <p className="glass-pill">✦ الدخول للصيدليات المعتمدة من إدارة دوايا بس</p>
+          <h1>صيدليتك على دوايا،<br /><span>من أول طلب لحد باب العميل</span></h1>
+          <p className="login-sub">سجل دخول بنفس حساب Google اللي مسجل بيه في تطبيق دوايا، وهتلاقي طلبات عملائك والروشتات والشات والمخزون والتقارير في مكان واحد.</p>
+          {authError && <div className="auth-error" role="alert">{authError}</div>}
+          <button className="google-btn" disabled={busy} onClick={google}>
+            <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'} <span aria-hidden="true">←</span>
+          </button>
+          <p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
+          <div className="login-features">
+            <div>🔔<b>تنبيه فوري بكل طلب</b></div>
+            <div>💬<b>شات وروشتات وبدائل</b></div>
+            <div>🛡️<b>موافقة الإدارة بس</b></div>
           </div>
         </div>
-        {authError && <div className="sim-pill" role="alert">{authError}</div>}
-        <button className="google-btn" disabled={busy} onClick={google}>
-          <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'}
-        </button>
-        <ul className="login-points">
-          <li>التسجيل مغلق: طلب انضمام + رخصة + موافقة صاحب المنصة.</li>
-          <li>كل صيدلية معزولة: طلباتها ومخزونها وشاتها ليها هي بس.</li>
-          <li>الإدارة العليا ما بتظهرش للصيدليات ولا الزوار.</li>
-        </ul>
+        <div className="phone-preview float-a" aria-hidden="true">
+          <div className="phone-head"><img src="./brand/dawaya-icon.svg" alt="" /><div><b>داشبورد صيدليتك</b><small><i className="pulse-dot" /> بيستقبل طلبات دلوقتي</small></div><span className="verified-pill">G موثق</span></div>
+          <div className="phone-tiles"><div><strong>12</strong><span>طلبات النهاردة</span></div><div><strong>٣٬٤٥٠ ج.م</strong><span>إيراد اليوم</span></div><div><strong>٢٨٨ ج.م</strong><span>متوسط الطلب</span></div></div>
+          <div className="phone-order"><div className="row between"><b>طلب جديد — مستني قرارك</b><span className="pill warn">دلوقتي</span></div>
+          <p>معاه روشتة · الدفع كاش عند الاستلام</p><div className="phone-progress"><i /></div>
+          <div className="row"><button className="primary grow">اقبل وابدأ التجهيز</button><button className="danger-btn">ارفض</button></div></div>
+          <p className="phone-chat">العميل بيكلمك جوه الطلب نفسه، والبديل والتسعير بيوصلوه على طول.</p>
+          <small className="phone-caption">معاينة حية لشكل الداشبورد بعد تسجيل الدخول</small>
+          <span className="float-chip chip-a">🔔 طلب جديد وصل صيدليتك</span>
+          <span className="float-chip chip-b">✅ الروشتة اتسعّرت واتبعتت للعميل</span>
+        </div>
       </section>
     </main>
   );
 }
-
 function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: (m: string) => void; notice: string; user?: User | null }) {
   const [sent, setSent] = useState(false);
   const [form, setForm] = useState({ pharmacy: '', owner: '', phone: '', licence: '', area: '' });
