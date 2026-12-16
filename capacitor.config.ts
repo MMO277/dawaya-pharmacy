@@ -23,6 +23,10 @@ const config: CapacitorConfig = {
     allowMixedContent: true,
   },
   plugins: {
+    FirebaseAuthentication: {
+      skipNativeAuth: false,
+      providers: ['google.com'],
+    },
     LocalNotifications: {
       smallIcon: 'ic_launcher',
       iconColor: '#00BFD0',
