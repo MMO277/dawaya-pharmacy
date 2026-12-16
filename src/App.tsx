@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
-import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, type User } from './firebase';
+import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, type User } from './firebase';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
  * تسجيل Google حقيقي على نفس Firebase بتاع دوايا الأساسي (dawaya-343f8).
  * الدور بييجي من roles/{uid} أو commerceConfig/global roleBindings.
- * البيانات التشغيلية لسه محلية لحد ربط الطلبات والمخزون الحقيقي.
+ * الطلبات/الروشتات/المخزون مربوطة Firestore بنفس مجموعات دوايا الأساسي:
+ * commerceOrders, commerceRxThreads, commercePharmacyPrivate/{pharmacyId}.inventories
+ * العزل: الصيدلية تقرأ pharmacyId بتاعها بس، وصاحب المنصة يقرأ الكل (قواعد Firestore هي الحماية).
  */
 
 type Role = 'guest' | 'applicant' | 'pharmacy' | 'owner';
@@ -90,6 +92,8 @@ export default function App() {
   const [retention, setRetention] = useState<12 | 24>(() => load('dp-retention', 24));
   const [linkMethod, setLinkMethod] = useState(() => load('dp-link', 'excel'));
   const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', false));
+  const [pharmacyId, setPharmacyId] = useState('');
+  const [syncError, setSyncError] = useState('');
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
   useEffect(() => {
@@ -121,6 +125,7 @@ export default function App() {
         }
         // Platform owner account (Mostafa) — UI gate only; Firestore rules remain server protection.
         if (email === 'albrnsmstfy277@gmail.com') r = 'owner';
+        setPharmacyId(pharmacyId);
         if (['owner','super_admin','admin','chain_owner','regional_manager'].includes(r)) { setRole('owner'); setTab('admin'); }
         else if (['pharmacy_owner','pharmacist','pharmacy_manager','pharmacy_employee'].includes(r) || pharmacyId) { setRole('pharmacy'); setTab('orders'); }
         else { setRole('applicant'); }
@@ -130,6 +135,29 @@ export default function App() {
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live Firestore wiring — same collections as main Dawaya.
+  useEffect(() => {
+    if (!user || (role !== 'pharmacy' && role !== 'owner')) return;
+    const mapStatus = (st: string): OrderStatus => ({pending:'new',awaiting_customer:'new',ready:'preparing',partial_ready:'preparing',picked_up:'delivery',delivered:'delivered',rejected:'rejected',customer_declined:'rejected',cancelled:'rejected',returned:'rejected',partial_return:'delivery'} as any)[st] || 'new';
+    const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '', area: d.pharmacyName || '', distanceKm: 0,
+      lines: (d.items || []).map((l: any) => ({ itemId: l.medId || l.medName, name: l.medName || '', qty: Number(l.qty || 0), price: Number(l.unitPrice || 0) })),
+      status: mapStatus(String(d.status || 'pending')), createdAt: d.time || '', minutesLeft: 4, rating: d.rating?.stars });
+    const onErr = (e: any) => setSyncError('تعذر مزامنة الطلبات من Firestore: ' + String(e?.code || e?.message || e));
+    const ordersQ = role === 'owner' ? collection(db, 'commerceOrders') : query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId));
+    const unsubOrders = pharmacyId || role === 'owner' ? onSnapshot(ordersQ, (snap) => setOrders(snap.docs.map((x) => mapOrder({ id: x.id, ...x.data() }))), onErr) : () => {};
+    const rxQ = role === 'owner' ? collection(db, 'commerceRxThreads') : query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId));
+    const unsubRx = pharmacyId || role === 'owner' ? onSnapshot(rxQ, (snap) => setThreads(snap.docs.map((x) => { const d: any = x.data(); return { id: x.id, customer: d.patientName || 'عميل دوايا', orderId: x.id, unread: d.status === 'waiting_pharmacist' ? 1 : 0, rx: true,
+      messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }; })), onErr) : () => {};
+    let unsubInv = () => {};
+    if (pharmacyId) unsubInv = onSnapshot(doc(db, 'commercePharmacyPrivate', pharmacyId), (snap) => {
+      const inv: any = snap.data()?.inventories || {};
+      const list: Item[] = Object.entries(inv).map(([medId, v]: any) => ({ id: medId, name: v.medName || medId, ingredient: v.ingredient || '', price: Number(v.boxPrice || v.price || 0),
+        qty: Number(v.warehouseBoxes ?? v.qty ?? 0), barcode: v.barcode || '', rxOnly: !!v.rxOnly, lowAt: Number(v.minShelfBoxes ?? 3) }));
+      if (list.length) { setItems(list); setPricesUploaded(true); }
+    }, onErr);
+    return () => { unsubOrders(); unsubRx(); unsubInv(); };
+  }, [user, role, pharmacyId]);
   useEffect(() => { save('dp-items', items); }, [items]);
   useEffect(() => { save('dp-orders', orders); }, [orders]);
   useEffect(() => { save('dp-threads', threads); }, [threads]);
@@ -213,7 +241,7 @@ export default function App() {
       </nav>
 
       <main className="content">
-        {tab === 'orders' && <Orders orders={orders} setOrders={setOrders} items={items} setItems={setItems} openState={openState} setOpenState={setOpenState} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
+        {tab === 'orders' && <Orders orders={orders} setOrders={setOrders} items={items} setItems={setItems} pharmacyId={pharmacyId} openState={openState} setOpenState={setOpenState} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
         {tab === 'messages' && <Messages threads={threads} setThreads={setThreads} retention={retention} toast={toast} orders={orders} setOrders={setOrders} />}
         {tab === 'inventory' && <Inventory items={items} setItems={setItems} toast={toast} pricesUploaded={pricesUploaded} setPricesUploaded={setPricesUploaded} />}
         {tab === 'discount' && <Discounts discounts={discounts} setDiscounts={setDiscounts} toast={toast} />}
@@ -316,8 +344,8 @@ function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: 
   );
 }
 
-function Orders({ orders, setOrders, items, setItems, openState, setOpenState, prep, toast, goMessages }: {
-  orders: Order[]; setOrders: (o: Order[]) => void; items: Item[]; setItems: (i: Item[]) => void;
+function Orders({ orders, setOrders, items, setItems, openState, setOpenState, prep, toast, goMessages, pharmacyId }: {
+  orders: Order[]; setOrders: (o: Order[]) => void; items: Item[]; setItems: (i: Item[]) => void; pharmacyId?: string;
   openState: string; setOpenState: (s: 'open'|'busy'|'closed') => void; prep: number; toast: (m: string) => void; goMessages: () => void;
 }) {
   const total = (o: Order) => o.lines.reduce((a, l) => a + l.price * l.qty, 0);
@@ -339,6 +367,14 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
       toast('اترفض الطلب ورجعت العلب للمخزون.');
     }
     setOrders(orders.map((x) => (x.id === o.id ? { ...x, status } : x)));
+    const remote = ({accepted:'ready',preparing:'ready',delivery:'picked_up',delivered:'delivered',rejected:'rejected'} as any)[status];
+    if (remote) updateDoc(doc(db, 'commerceOrders', o.id), { status: remote, updatedAt: Date.now() }).catch(() => toast('اتحدثت الحالة محليًا، ومزامنة Firestore محتاجة مراجعة الصلاحيات.'));
+    if (pharmacyId && (status === 'accepted' || status === 'rejected')) {
+      const inventories: any = {}; items.forEach((i) => { const line = o.lines.find((l) => l.itemId === i.id);
+        const qty = line ? Math.max(0, i.qty + (status === 'accepted' ? -line.qty : line.qty)) : i.qty;
+        inventories[i.id] = { medName: i.name, warehouseBoxes: qty, shelfUnits: qty, outOfStock: qty <= 0, boxPrice: i.price, barcode: i.barcode, rxOnly: i.rxOnly, minShelfBoxes: i.lowAt }; });
+      setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId), { pharmacyId, inventories, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+    }
   };
   return (
     <section>
