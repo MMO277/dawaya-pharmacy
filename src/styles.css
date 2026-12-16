@@ -263,3 +263,21 @@ body{background:#081426}
 .tabs button{background:#10263f;color:#eef6f8;border-color:rgba(255,255,255,.12)}
 input,select,textarea{background:#0d1f38;color:#fff;border-color:rgba(255,255,255,.16)}
 th,td{border-color:rgba(255,255,255,.1)}
+
+/* All prototype pages dark model */
+.login{background:radial-gradient(600px 300px at 85% -5%,rgba(0,151,167,.3),transparent 60%),linear-gradient(155deg,#081426,#0d1f38 55%,#0d2c4a);color:#fff}
+.login-card{background:#10263f;color:#eef6f8;border:1px solid rgba(255,255,255,.12)}
+.login-card .muted{color:#a9c3d4}
+.thread{background:#0d1f38;color:#eef6f8;border:1px solid rgba(255,255,255,.1);border-radius:14px}
+.thread.active{border-color:#0097a7;background:rgba(0,151,167,.16)}
+.bubble{background:#0d1f38;color:#eef6f8;border:1px solid rgba(255,255,255,.1)}
+.bubble.pharmacy{background:rgba(19,136,102,.28)}
+.bubble.admin{background:rgba(207,210,157,.18)}
+button{background:#0d1f38;color:#eef6f8;border-color:rgba(255,255,255,.16)}
+button:hover{border-color:#0097a7}
+button.primary{background:linear-gradient(135deg,#138866,#0097a7);color:#fff}
+.google-btn{background:#fff;color:#0d1f38}
+.pill{background:rgba(0,151,167,.2);color:#7ef0d4}
+.rx-img{background:rgba(0,151,167,.12);border-color:#0097a7;color:#7ef0d4}
+.notif-panel{background:#10263f}
+.toast{background:#138866}
