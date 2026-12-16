@@ -72,7 +72,7 @@ function authErrMsg(e: any): string {
   if (code.includes('unauthorized-domain')) return 'الدومين ده لسه مش مضاف في Firebase: Authentication ← Settings ← Authorized domains ← أضف dawaya-pharmacy.pages.dev';
   if (code.includes('popup-closed') || code.includes('cancelled')) return 'اتقفلت نافذة تسجيل Google قبل ما تكمل.';
   if (code.includes('popup-blocked')) return 'المتصفح منع النافذة المنبثقة، هنحوّلك لصفحة Google.';
-  return 'حصلت مشكلة في تسجيل Google، جرّب تاني.' + (code ? ` (${code})` : '');
+  return 'حصلت مشكلة في تسجيل Google، جرّب تاني.' + (code || e?.message ? ` (${code || e.message})` : '');
 }
 
 // Sign out of BOTH layers: web Firebase session and native Google/Firebase
@@ -109,6 +109,15 @@ export default function App() {
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
   useEffect(() => {
     getRedirectResult(auth).catch((e: any) => setAuthError(authErrMsg(e)));
+    // Restore from native Google session if web persistence was lost in WebView.
+    if (Capacitor.isNativePlatform()) {
+      FirebaseAuthentication.getCurrentUser().then(async (cur: any) => {
+        if (cur?.user && !auth.currentUser) {
+          const t = await FirebaseAuthentication.getIdToken().catch(() => null);
+          if (t?.token) await signInWithCredential(auth, WebGoogleAuthProvider.credential(t.token)).catch((e:any)=>setAuthError(authErrMsg(e)));
+        }
+      }).catch(() => {});
+    }
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       if (!u) { setAuthLoading(false); setRole('guest'); return; }
@@ -292,10 +301,16 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           const cur = await FirebaseAuthentication.getCurrentUser();
           if (cur?.user) await FirebaseAuthentication.signOut();
         } catch { /* no native session */ }
-        const result = await FirebaseAuthentication.signInWithGoogle();
-        const idToken = result.credential?.idToken;
-        if (!idToken) throw new Error('لم يصل رمز Google، حاول مرة أخرى');
-        await signInWithCredential(auth, WebGoogleAuthProvider.credential(idToken));
+        try {
+          const result = await FirebaseAuthentication.signInWithGoogle();
+          const idToken = result.credential?.idToken;
+          if (!idToken) throw new Error('لم يصل رمز Google، حاول مرة أخرى');
+          await signInWithCredential(auth, WebGoogleAuthProvider.credential(idToken));
+        } catch (nativeErr: any) {
+          // Native plugin can fail in remote-bundle WebView; fall back to web flow on authorized domain.
+          try { await signInWithPopup(auth, googleProvider); }
+          catch { await signInWithRedirect(auth, googleProvider); }
+        }
       } else {
         await signInWithPopup(auth, googleProvider);
       }
