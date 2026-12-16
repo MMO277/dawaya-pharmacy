@@ -1,3 +1,4 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700;800&display=swap');
 /* Dawaya design tokens — same as main Dawaya app */
 :root {
   --navy:#101e36; --blue:#008b99; --teal:#00bfd0; --teal-dark:#24c8b8;
@@ -100,4 +101,39 @@ h2{margin:8px 0 14px} h3{margin-top:0}
   .grid{grid-template-columns:1fr}
   .login-card{padding:22px 18px}
   table{display:block;overflow-x:auto}
+}
+
+/* Premium prototype parity pass */
+body{background:linear-gradient(180deg,#eaf4f8,var(--tint) 220px)}
+@keyframes rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+@keyframes floaty{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+@keyframes pulse-ring{0%{box-shadow:0 0 0 0 rgba(0,191,208,.45)}100%{box-shadow:0 0 0 16px rgba(0,191,208,0)}}
+.card,.kpis div,.login-card{animation:rise .5s ease both}
+.sim-pill{display:inline-block;background:#fff4d6;color:#6b4e00;border:1px solid #f0d48a;border-radius:999px;padding:4px 12px;margin:10px 0;font-size:13px;font-weight:700}
+.preview{margin:18px 0 6px;display:grid;gap:10px;text-align:right}
+.preview-card{background:linear-gradient(135deg,var(--navy),#12405e);color:#fff;border-radius:20px;padding:16px;display:grid;gap:3px;box-shadow:0 16px 34px rgba(16,30,54,.28)}
+.preview-card span{color:var(--light-cyan)} .preview-card em{font-style:normal;color:#7ef0d4;font-weight:800}
+.preview-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.preview-mini{background:#eefbfd;border:1px solid var(--line);border-radius:16px;padding:12px;display:grid;text-align:center}
+.preview-mini strong{color:var(--blue);font-size:19px}.preview-mini span{color:var(--muted);font-size:12px}
+.float-a{animation:floaty 4s ease-in-out infinite}.float-b{animation:floaty 5s ease-in-out infinite}.float-c{animation:floaty 4.4s .6s ease-in-out infinite}
+.google-btn{animation:pulse-ring 1.8s ease-out infinite;border:2px solid var(--line)}
+.topbar{border-radius:0 0 24px 24px;padding:14px 18px}
+.brand img{width:58px;height:58px;box-shadow:0 6px 18px rgba(0,0,0,.3)}
+.kpis div{background:linear-gradient(150deg,#fff,#eefbfd);border-top:4px solid var(--teal);box-shadow:0 10px 24px rgba(16,30,54,.07)}
+.kpis strong{font-size:30px}
+.card{border-radius:22px;box-shadow:0 12px 28px rgba(16,30,54,.07)}
+.order{border-inline-start:5px solid var(--teal)}
+.bottom-nav{inset-inline:8px;bottom:8px;border-radius:24px;padding:7px;overflow:visible}
+.bottom-nav button{display:grid;justify-items:center;gap:1px;font-size:11px;padding:7px 2px;position:relative;border-radius:16px}
+.bottom-nav .nav-icon{font-size:19px;line-height:1.15}
+.bottom-nav em{position:absolute;top:2px;inset-inline-end:6px;margin:0}
+.app{padding-bottom:104px}
+@media (max-width:760px){
+  .topbar{gap:8px}
+  .brand{flex:1 1 100%}
+  .top-actions{flex:1 1 100%;justify-content:space-between}
+  .state-select{font-size:13px}
+  .brand small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:70vw}
+  .kpis{grid-template-columns:1fr 1fr}
 }

@@ -117,7 +117,7 @@ const eta = (km: number) => `${Math.round(15 + km * 6)}–${Math.round(25 + km *
 
 export default function App() {
   const [splash, setSplash] = useState(true);
-  const [role, setRole] = useState<Role>(() => load('dp-role', 'guest'));
+  const [role, setRole] = useState<Role>('guest');
   const [tab, setTab] = useState<Tab>('orders');
   const [items, setItems] = useState<Item[]>(() => load('dp-items', seedItems));
   const [orders, setOrders] = useState<Order[]>(() => load('dp-orders', seedOrders));
@@ -133,8 +133,7 @@ export default function App() {
   const [linkMethod, setLinkMethod] = useState(() => load('dp-link', 'excel'));
   const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', true));
 
-  useEffect(() => { const t = setTimeout(() => setSplash(false), 1400); return () => clearTimeout(t); }, []);
-  useEffect(() => { save('dp-role', role); }, [role]);
+  useEffect(() => { const t = setTimeout(() => setSplash(false), 1900); return () => clearTimeout(t); }, []);
   useEffect(() => { save('dp-items', items); }, [items]);
   useEffect(() => { save('dp-orders', orders); }, [orders]);
   useEffect(() => { save('dp-threads', threads); }, [threads]);
@@ -196,7 +195,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="sim-banner">محاكاة محلية للتجربة — تسجيل Google وFirebase الحقيقي لسه في خطوة الإنتاج، وما تبعتهاش لصيدليات حقيقية.</div>
+      <div className="sim-pill">نسخة تجريبية · الربط الحقيقي بـ Google وFirebase في الإنتاج</div>
       {notice && <div className="toast" role="status">{notice}</div>}
 
       {showNotifs && (
@@ -237,7 +236,8 @@ export default function App() {
       <nav className="bottom-nav" aria-label="تنقل سفلي">
         {tabs.slice(0, 6).map((t) => (
           <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
-            {t.label.replace(' والروشتات', '')}{!!t.badge && <em>{t.badge}</em>}
+            <span className="nav-icon">{{orders:'🧾',messages:'💬',inventory:'📦',discount:'🏷️',reports:'📊',account:'👤',admin:'🛡️'}[t.id]}</span>
+            <span>{t.label.replace(' والروشتات', '')}</span>{!!t.badge && <em>{t.badge}</em>}
           </button>
         ))}
       </nav>
@@ -253,7 +253,15 @@ function Login({ onPick }: { onPick: (r: Role) => void }) {
         <img className="login-logo" src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
         <h1>دوايا <span>صيدليات</span></h1>
         <p>تطبيق الصيدليات الشريكة — نفس حساب Google بتاع دوايا الأساسي، والدور اللي صاحب المنصة يديهولك يفتح داشبورد صيدليتك على طول.</p>
-        <div className="sim-banner">شاشة تسجيل دخول Google دي محاكاة للتجربة، والربط الحقيقي بـ Firebase في خطوة الإنتاج.</div>
+        <div className="preview" aria-hidden="true">
+          <div className="preview-card float-a"><b>طلب جديد DW-1001</b><span>أحمد محمود · مدينة نصر</span><em>مستني قبول · 4 دقائق</em></div>
+          <div className="preview-row">
+            <div className="preview-mini float-b"><strong>2</strong><span>طلب جديد</span></div>
+            <div className="preview-mini float-c"><strong>4.9 ★</strong><span>تقييم الصيدلية</span></div>
+            <div className="preview-mini float-b"><strong>مفتوح</strong><span>استقبال الطلبات</span></div>
+          </div>
+        </div>
+        <div className="sim-pill">تسجيل Google تجريبي لحد ربط Firebase الحقيقي</div>
         {!chooser ? (
           <button className="google-btn" onClick={() => setChooser(true)}>
             <span className="g">G</span> تسجيل الدخول بـ Google
