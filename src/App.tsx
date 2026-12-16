@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, type User } from './firebase';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
- * مهم: دي محاكاة محلية لحد ربط Google/Firebase الحقيقي (مشروع dawaya-343f8).
- * تسجيل الدخول والحسابات التجريبية والبيانات هنا للتجربة بس، ومفيش تحقق
- * هوية أو أدوار على سيرفر. ما تبعتش النسخة دي لصيدليات حقيقية قبل الربط الإنتاجي.
+ * تسجيل Google حقيقي على نفس Firebase بتاع دوايا الأساسي (dawaya-343f8).
+ * الدور بييجي من roles/{uid} أو commerceConfig/global roleBindings.
+ * البيانات التشغيلية لسه محلية لحد ربط الطلبات والمخزون الحقيقي.
  */
 
 type Role = 'guest' | 'applicant' | 'pharmacy' | 'owner';
@@ -115,9 +116,21 @@ function save(key: string, value: unknown) { try { localStorage.setItem(key, JSO
 const egp = (n: number) => `${n.toLocaleString('ar-EG')} ج.م`;
 const eta = (km: number) => `${Math.round(15 + km * 6)}–${Math.round(25 + km * 7)} دقيقة`;
 
+function authErrMsg(e: any): string {
+  const code = String(e?.code || '');
+  if (code.includes('unauthorized-domain')) return 'الدومين ده لسه مش مضاف في Firebase: Authentication ← Settings ← Authorized domains ← أضف dawaya-pharmacy.pages.dev';
+  if (code.includes('popup-closed') || code.includes('cancelled')) return 'اتقفلت نافذة تسجيل Google قبل ما تكمل.';
+  if (code.includes('popup-blocked')) return 'المتصفح منع النافذة المنبثقة، هنحوّلك لصفحة Google.';
+  return 'حصلت مشكلة في تسجيل Google، جرّب تاني.';
+}
+
 export default function App() {
   const [splash, setSplash] = useState(true);
   const [role, setRole] = useState<Role>('guest');
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
+  const [demoMode, setDemoMode] = useState(false);
   const [tab, setTab] = useState<Tab>('orders');
   const [items, setItems] = useState<Item[]>(() => load('dp-items', seedItems));
   const [orders, setOrders] = useState<Order[]>(() => load('dp-orders', seedOrders));
@@ -134,6 +147,36 @@ export default function App() {
   const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', true));
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1900); return () => clearTimeout(t); }, []);
+  useEffect(() => {
+    getRedirectResult(auth).catch((e: any) => setAuthError(authErrMsg(e)));
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setUser(u);
+      if (!u) { setAuthLoading(false); if (!demoMode) setRole('guest'); return; }
+      try {
+        const token = await u.getIdTokenResult().catch(() => null);
+        const claim = String((token?.claims as any)?.role || '').toLowerCase();
+        let r = claim;
+        let pharmacyId = '';
+        if (!r) {
+          const snap = await getDoc(doc(db, 'roles', u.uid)).catch(() => null);
+          if (snap?.exists()) { const d: any = snap.data(); r = String(d.role || '').toLowerCase(); pharmacyId = String(d.pharmacyId || ''); }
+        }
+        if (!r || r === 'customer' || r === 'user') {
+          const cfg = await getDoc(doc(db, 'commerceConfig', 'global')).catch(() => null);
+          const bindings: any[] = (cfg?.data() as any)?.roleBindings || [];
+          const email = (u.email || '').toLowerCase();
+          const match = bindings.find((b) => String(b?.email || '').toLowerCase() === email && b?.pharmacyId);
+          if (match) { r = String(match.role || 'pharmacy_owner').toLowerCase(); pharmacyId = String(match.pharmacyId); }
+        }
+        if (['owner','super_admin','admin','chain_owner','regional_manager'].includes(r)) { setRole('owner'); setTab('admin'); }
+        else if (['pharmacy_owner','pharmacist','pharmacy_manager','pharmacy_employee'].includes(r) || pharmacyId) { setRole('pharmacy'); setTab('orders'); }
+        else { setRole('applicant'); }
+      } catch (e: any) { setAuthError(authErrMsg(e)); setRole('applicant'); }
+      setAuthLoading(false);
+    });
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => { save('dp-items', items); }, [items]);
   useEffect(() => { save('dp-orders', orders); }, [orders]);
   useEffect(() => { save('dp-threads', threads); }, [threads]);
@@ -157,8 +200,9 @@ export default function App() {
     </main>
   );
 
-  if (role === 'guest') return <Login onPick={(r) => { setRole(r); setTab(r === 'owner' ? 'admin' : 'orders'); }} />;
-  if (role === 'applicant') return <JoinFlow onBack={() => setRole('guest')} toast={toast} notice={notice} />;
+  if (authLoading && !demoMode) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز تسجيل الدخول…</p></main>;
+  if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} onPick={(r) => { setDemoMode(true); setRole(r); setTab(r === 'owner' ? 'admin' : 'orders'); }} />;
+  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { setDemoMode(false); await signOut(auth).catch(() => {}); setRole('guest'); }} toast={toast} notice={notice} />;
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new').length },
@@ -178,7 +222,7 @@ export default function App() {
           {pharmacyLogo && <img className="ph-logo" src={pharmacyLogo} alt="لوجو الصيدلية" />}
           <div>
             <strong>دوايا <span>صيدليات</span></strong>
-            <small>{role === 'owner' ? 'مصطفى محمد — صاحب المنصة (تجريبي)' : 'صيدلية النور — معتمدة (تجريبي)'}</small>
+            <small>{demoMode ? (role === 'owner' ? 'مصطفى محمد — صاحب المنصة (تجريبي)' : 'صيدلية النور — معتمدة (تجريبي)') : `${user?.displayName || user?.email || ''} · ${role === 'owner' ? 'صاحب المنصة' : 'صيدلية معتمدة'}`}</small>
           </div>
         </div>
         <div className="top-actions">
@@ -191,11 +235,11 @@ export default function App() {
             🔔{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
-          <button className="ghost" onClick={() => setRole('guest')}>خروج</button>
+          <button className="ghost" onClick={async () => { setDemoMode(false); await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
         </div>
       </header>
 
-      <div className="sim-pill">نسخة تجريبية · الربط الحقيقي بـ Google وFirebase في الإنتاج</div>
+      <div className="sim-pill">{demoMode ? 'وضع تجريبي · سجّل بـ Google الحقيقي من شاشة الدخول' : 'مسجل بـ Google على نفس Firebase بتاع دوايا · البيانات التشغيلية لسه محلية'}</div>
       {notice && <div className="toast" role="status">{notice}</div>}
 
       {showNotifs && (
@@ -245,8 +289,19 @@ export default function App() {
   );
 }
 
-function Login({ onPick }: { onPick: (r: Role) => void }) {
+function Login({ onPick, authError, setAuthError }: { onPick: (r: Role) => void; authError: string; setAuthError: (s: string) => void }) {
   const [chooser, setChooser] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const google = async () => {
+    setBusy(true); setAuthError('');
+    try { await signInWithPopup(auth, googleProvider); }
+    catch (e: any) {
+      const code = String(e?.code || '');
+      if (code.includes('popup-blocked') || code.includes('popup-closed') || code.includes('cancelled')) {
+        try { await signInWithRedirect(auth, googleProvider); return; } catch (e2: any) { setAuthError(authErrMsg(e2)); }
+      } else setAuthError(authErrMsg(e));
+    } finally { setBusy(false); }
+  };
   return (
     <main className="login">
       <section className="login-card">
@@ -261,14 +316,15 @@ function Login({ onPick }: { onPick: (r: Role) => void }) {
             <div className="preview-mini float-b"><strong>مفتوح</strong><span>استقبال الطلبات</span></div>
           </div>
         </div>
-        <div className="sim-pill">تسجيل Google تجريبي لحد ربط Firebase الحقيقي</div>
+        {authError && <div className="sim-pill" role="alert">{authError}</div>}
+        <button className="google-btn" disabled={busy} onClick={google}>
+          <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'}
+        </button>
         {!chooser ? (
-          <button className="google-btn" onClick={() => setChooser(true)}>
-            <span className="g">G</span> تسجيل الدخول بـ Google
-          </button>
+          <button className="ghost" onClick={() => setChooser(true)}>دخول تجريبي للمعاينة بس</button>
         ) : (
           <div className="chooser">
-            <h2>اختر حساب (تجريبي)</h2>
+            <h2>اختر حساب (تجريبي — معاينة بس)</h2>
             <button onClick={() => onPick('pharmacy')}><strong>صيدلية النور — معتمدة</strong><small>demo.pharmacy@dawaya.app · دور pharmacy_owner</small></button>
             <button onClick={() => onPick('owner')}><strong>مصطفى محمد — صاحب المنصة</strong><small>demo.owner@dawaya.app · الإدارة ظاهرة لحسابه بس</small></button>
             <button onClick={() => onPick('applicant')}><strong>حساب جديد — لسه ما قدمش</strong><small>يقدم طلب انضمام وينتظر الموافقة</small></button>
@@ -284,7 +340,7 @@ function Login({ onPick }: { onPick: (r: Role) => void }) {
   );
 }
 
-function JoinFlow({ onBack, toast, notice }: { onBack: () => void; toast: (m: string) => void; notice: string }) {
+function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: (m: string) => void; notice: string; user?: User | null }) {
   const [sent, setSent] = useState(false);
   const [form, setForm] = useState({ pharmacy: '', owner: '', phone: '', licence: '', area: '' });
   return (
@@ -292,6 +348,7 @@ function JoinFlow({ onBack, toast, notice }: { onBack: () => void; toast: (m: st
       <section className="login-card wide">
         <img className="login-logo small" src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
         <h1>طلب انضمام صيدلية</h1>
+        {user && <p className="muted">مسجل بـ {user.email} — حسابك لسه من غير دور صيدلية، قدم الطلب وصاحب المنصة يوافق.</p>}
         {notice && <div className="toast">{notice}</div>}
         {!sent ? (
           <form onSubmit={(e) => { e.preventDefault(); setSent(true); toast('اتقدم طلب الانضمام، وهو قيد مراجعة صاحب المنصة.'); }}>

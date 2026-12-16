@@ -1,8 +1,21 @@
-// Same Firebase project as the main Dawaya app: dawaya-343f8 (Spark free plan).
-// Do NOT hardcode secrets here. Fill the web config from the Firebase console
-// (project settings) or environment variables at build time.
-// Auth: same Google account; pharmacy_owner role granted in main Dawaya opens
-// this app directly. Admin (owner/super_admin/admin) approves join requests.
-// Per-pharmacy isolation and private customer<->pharmacy chat are enforced by
-// Firestore rules in the main project.
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { getFirestore, doc, getDoc } from 'firebase/firestore';
+
+// Same Firebase project as main Dawaya (dawaya-343f8, Spark free plan).
+// Public web client config copied from main Dawaya firebase.ts.
+const firebaseConfig = {
+  apiKey: 'AIzaSyAO4QpSm9mKGoa9XLWogBDMvP6EfMxjwQU',
+  authDomain: 'dawaya-343f8.firebaseapp.com',
+  projectId: 'dawaya-343f8',
+  storageBucket: 'dawaya-343f8.firebasestorage.app',
+  messagingSenderId: '587128607410',
+  appId: '1:587128607410:web:7664a329cb54eb17c9efab',
+};
+export const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const db = getFirestore(app);
+export const googleProvider = new GoogleAuthProvider();
+export { signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc };
+export type { User };
 export const FIREBASE_PROJECT_ID = 'dawaya-343f8';
