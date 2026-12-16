@@ -40,11 +40,7 @@ const seedDiscounts: any[] = [];
 
 const seedJoins: any[] = [];
 
-const loyal = [
-  { name: 'خالد سمير', orders: 14, spend: 6420, last: 'امبارح' },
-  { name: 'منى حسن', orders: 11, spend: 5180, last: 'النهاردة' },
-  { name: 'أحمد محمود', orders: 8, spend: 3910, last: 'النهاردة' },
-];
+const loyal: {name:string;orders:number;spend:number;last:string}[] = [];
 
 const linkMethods = [
   { id: 'api', name: 'API + Webhook مباشر', speed: 'لحظي', need: 'سيستم صيدلية حديث بيدعم API', desc: 'الطلب يوصل لحظيًا، والخصم عند القبول يتبعت لسيستم الصيدلية، وأي بيع عندهم يحدّث الكمية عندنا.' },
@@ -81,11 +77,11 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
   const [tab, setTab] = useState<Tab>('orders');
-  const [items, setItems] = useState<Item[]>(() => load('dp-items-v2', seedItems));
-  const [orders, setOrders] = useState<Order[]>(() => load('dp-orders-v2', seedOrders));
-  const [threads, setThreads] = useState<Thread[]>(() => load('dp-threads-v2', seedThreads));
-  const [discounts, setDiscounts] = useState<Discount[]>(() => load('dp-discounts-v2', seedDiscounts));
-  const [joins, setJoins] = useState<JoinReq[]>(() => load('dp-joins-v2', seedJoins));
+  const [items, setItems] = useState<Item[]>(() => load('dp-items-v3', seedItems));
+  const [orders, setOrders] = useState<Order[]>(() => load('dp-orders-v3', seedOrders));
+  const [threads, setThreads] = useState<Thread[]>(() => load('dp-threads-v3', seedThreads));
+  const [discounts, setDiscounts] = useState<Discount[]>(() => load('dp-discounts-v3', seedDiscounts));
+  const [joins, setJoins] = useState<JoinReq[]>(() => load('dp-joins-v3', seedJoins));
   const [openState, setOpenState] = useState<'open' | 'busy' | 'closed'>(() => load('dp-open', 'open'));
   const [prep, setPrep] = useState(20);
   const [notice, setNotice] = useState('');
@@ -93,7 +89,7 @@ export default function App() {
   const [pharmacyLogo, setPharmacyLogo] = useState<string>(() => load('dp-logo', ''));
   const [retention, setRetention] = useState<12 | 24>(() => load('dp-retention', 24));
   const [linkMethod, setLinkMethod] = useState(() => load('dp-link', 'excel'));
-  const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', true));
+  const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', false));
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
   useEffect(() => {
@@ -183,12 +179,6 @@ export default function App() {
           </div>
         </div>
         <div className="top-actions">
-          <div className="op-switch" role="group" aria-label="حالة الاستقبال">
-            <span className={openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />
-            {([['open','مفتوحة'],['busy','مشغولة'],['closed','مغلقة مؤقتًا']] as const).map(([v,l]) => (
-              <button key={v} className={openState === v ? 'active' : ''} onClick={() => setOpenState(v)}>{l}</button>
-            ))}
-          </div>
           <button className="icon-btn" aria-label="التنبيهات" onClick={() => setShowNotifs(!showNotifs)}>
             <UnslopIcon name="bell" size={19} />{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
@@ -283,7 +273,7 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
         </div>
         <div className="phone-preview float-a" aria-hidden="true">
           <div className="phone-head"><img src="./brand/dawaya-icon.svg" alt="" /><div><b>داشبورد صيدليتك</b><small><i className="pulse-dot" /> بيستقبل طلبات دلوقتي</small></div><span className="verified-pill">G موثق</span></div>
-          <div className="phone-tiles"><div><strong>12</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div><div><strong>٣٬٤٥٠ ج.م</strong><span>إيراد اليوم</span></div><div><strong>٢٨٨ ج.م</strong><span>متوسط الطلب</span></div></div>
+          <div className="phone-tiles"><div><strong>0</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div><div><strong>٠ ج.م</strong><span>إيراد اليوم</span></div><div><strong>—</strong><span>متوسط الطلب</span></div></div>
           <div className="phone-order"><div className="row between"><b>طلب جديد — مستني قرارك</b><span className="pill warn">دلوقتي</span></div>
           <p>معاه روشتة · الدفع كاش عند الاستلام</p><div className="phone-progress"><i /></div>
           <div className="row"><button className="primary grow">اقبل وابدأ التجهيز</button><button className="danger-btn">ارفض</button></div></div>
@@ -350,11 +340,6 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
     }
     setOrders(orders.map((x) => (x.id === o.id ? { ...x, status } : x)));
   };
-  const demoOrder = () => {
-    const id = `DW-${1005 + orders.length}`;
-    setOrders([{ id, customer: 'عميل تجريبي', phone: '0100 999 8888', area: 'الجيزة', distanceKm: 3.2, lines: [{ itemId: 'vitc', name: 'فيتامين سي 1000 فوار', qty: 1, price: 85 }], status: 'new', createdAt: 'دلوقتي', minutesLeft: 4 }, ...orders]);
-    toast('وصل طلب تجريبي جديد، وعدّاد القبول 4 دقائق قبل التحويل التلقائي.');
-  };
   return (
     <section>
       <div className="row between wrap">
@@ -379,6 +364,7 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
       </section>
       <div className="kpis" style={{display:'none'}}>
       </div>
+      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا، وهيوصلك تنبيه فوري.</p></div>}
       <div className="grid">
         {orders.map((o) => (
           <article className="card order" key={o.id}>
@@ -391,8 +377,7 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
             {o.alternative && <p className="pill">بديل مقترح: {o.alternative.to} بدل {o.alternative.from} بسعر {egp(o.alternative.price)} — {o.alternative.state === 'waiting' ? 'مستني موافقة العميل الصريحة' : o.alternative.state}</p>}
             <div className="row wrap">
               {o.status === 'new' && <><button className="primary" onClick={() => act(o, 'accepted')}>قبول وخصم من المخزون</button>
-                <button className="danger-btn" onClick={() => act(o, 'rejected')}>رفض بسبب</button>
-                <button onClick={() => act(o, 'rerouted')}>محاكاة انتهاء مهلة القبول</button></>}
+                <button className="danger-btn" onClick={() => act(o, 'rejected')}>رفض بسبب</button></>}
               {o.status === 'accepted' && <button className="primary" onClick={() => act(o, 'preparing')}>ابدأ التجهيز</button>}
               {o.status === 'preparing' && <button className="primary" onClick={() => act(o, 'delivery')}>طلع للتوصيل</button>}
               {o.status === 'delivery' && <button className="primary" onClick={() => act(o, 'delivered')}>اتسلم</button>}
@@ -437,7 +422,7 @@ function Messages({ threads, setThreads, retention, toast, orders, setOrders }: 
           <button key={v} className={filter === v ? 'primary' : ''} onClick={() => setFilter(v)}>{l}</button>)}
       </div>
       <div className="messages-layout">
-        <aside className="card">
+        <aside className="card">{shown.length===0 && <p className="muted">لسه مفيش رسائل ولا روشتات.</p>}
           {shown.map((t) => (
             <button key={t.id} className={`thread ${active === t.id ? 'active' : ''}`}
               onClick={() => { setActive(t.id); setThreads(threads.map((x) => x.id === t.id ? { ...x, unread: 0 } : x)); }}>
@@ -482,7 +467,7 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
   pricesUploaded: boolean; setPricesUploaded: (b: boolean) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [sheet, setSheet] = useState('الاسم,المادة الفعالة,السعر,الكمية\nبانادول أدفانس 24 قرص,باراسيتامول 500,65,20\nدواء جديد,مادة جديدة,120,9');
+  const [sheet, setSheet] = useState('');
   const [preview, setPreview] = useState<Item[] | null>(null);
   const [cart, setCart] = useState<{ id: string; qty: number }[]>([]);
   const [waitlist, setWaitlist] = useState<string[]>(() => load('dp-waitlist', []));
@@ -543,7 +528,7 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
           const file = e.target.files?.[0]; if (!file) return;
           const raw = await file.text(); setSheet(raw); parseSheet(raw);
         }} />
-        <textarea rows={5} value={sheet} onChange={(e) => setSheet(e.target.value)} />
+        <textarea rows={5} placeholder="الاسم,المادة الفعالة,السعر,الكمية" value={sheet} onChange={(e) => setSheet(e.target.value)} />
         <div className="row wrap"><button className="primary" onClick={() => parseSheet(sheet)}>قراءة الشيت ومعاينة</button>
           {preview && <button className="primary" onClick={applySheet}>تطبيق الأسعار والكميات</button>}</div>
         {preview && <table><thead><tr><th>الدواء</th><th>المادة</th><th>السعر</th><th>الكمية</th><th>الحالة</th></tr></thead>
@@ -556,6 +541,7 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
         <button onClick={() => toast('مسح الباركود بالكاميرا ييجي مع تطبيق Capacitor، والإدخال اليدوي شغال هنا.')}>مسح باركود</button>
       </div>
 
+      {shown.length===0 && <div className="card empty-state"><h3>المخزون فاضي</h3><p className="muted">ارفع شيت الجرد أو ضيف أصنافك، وهتظهر هنا بأسعارك وكمياتك.</p></div>}
       <div className="grid">
         {shown.map((item) => {
           const alt = alternativeFor(item);
@@ -582,18 +568,6 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
           );
         })}
       </div>
-
-      <article className="card">
-        <h3>معاينة عربة العميل عند صيدليتك</h3>
-        {cart.length === 0 ? <p className="muted">العربة فاضية. جرّب تضيف دواء متوفر، ودواء خلصان عشان تشوف البديل.</p> : (
-          <>
-            <ul>{cart.map((c) => { const item = items.find((i) => i.id === c.id)!; return <li key={c.id}>{item.name} × {c.qty} — {pricesUploaded ? egp(item.price * c.qty) : 'السعر عند القبول'}{item.rxOnly ? ' · محتاج روشتة وبطاقة' : ''}</li>; })}</ul>
-            <p><strong>الإجمالي: {pricesUploaded ? egp(cart.reduce((a, c) => a + (items.find((i) => i.id === c.id)?.price || 0) * c.qty, 0)) : 'يتأكد عند قبول الصيدلية'}</strong></p>
-            <button className="primary" onClick={() => toast('طلب تجريبي: يوصل للصيدلية، والقبول يخصم العلب ويزامن سيستمها.')}>إرسال طلب تجريبي</button>
-          </>
-        )}
-        <button className="emergency" onClick={() => toast('طوارئ: أقرب صيدلية مفتوحة على بعد 1.2 كم، وصول تقديري 20–30 دقيقة.')}><UnslopIcon name="activity" size={17} /> طوارئ — أقرب صيدلية مفتوحة</button>
-      </article>
     </section>
   );
 }
@@ -611,7 +585,7 @@ function Discounts({ discounts, setDiscounts, toast }: { discounts: Discount[]; 
         toast(`اتعمل كود ${form.code.toUpperCase()} خصم ${form.pct}% على طلبات فوق ${egp(form.min)}.`);
         setForm({ ...form, code: '' });
       }}>
-        <label>الكود<input required value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="VIP10" /></label>
+        <label>الكود<input required value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="اكتب الكود" /></label>
         <label>نسبة الخصم %<input type="number" min={1} max={90} value={form.pct} onChange={(e) => setForm({ ...form, pct: Number(e.target.value) })} /></label>
         <label>حد أدنى للطلب<input type="number" min={0} value={form.min} onChange={(e) => setForm({ ...form, min: Number(e.target.value) })} /></label>
         <label>أقصى استخدام<input type="number" min={1} value={form.maxUses} onChange={(e) => setForm({ ...form, maxUses: Number(e.target.value) })} /></label>
@@ -620,18 +594,18 @@ function Discounts({ discounts, setDiscounts, toast }: { discounts: Discount[]; 
           <option value="">كل العملاء</option>{loyal.map((c) => <option key={c.name}>{c.name}</option>)}</select></label>
         <button className="primary" type="submit">إنشاء الكود</button>
       </form>
+      {discounts.length===0 && <div className="card empty-state"><h3>لسه مفيش أكواد خصم</h3><p className="muted">اعمل أول كود من النموذج اللي فوق.</p></div>}
       <div className="grid">
         {discounts.map((d) => (
           <article className="card" key={d.code}>
             <div className="row between"><strong>{d.code}</strong><span className="pill">{d.active ? 'شغال' : 'موقوف'}</span></div>
             <p>خصم {d.pct}% فوق {egp(d.min)} · اتستخدم {d.used}/{d.maxUses} · ينتهي {d.expires}{d.target ? ` · لعميل: ${d.target} بس` : ''}</p>
-            <p className="muted">مثال: طلب {egp(1000)} يبقى {egp(Math.round(1000 * (1 - d.pct / 100)))}.</p>
             <button onClick={() => setDiscounts(discounts.map((x) => x.code === d.code ? { ...x, active: !x.active } : x))}>{d.active ? 'إيقاف' : 'تشغيل'}</button>
           </article>
         ))}
       </div>
       <article className="card">
-        <h3>العملاء الدائمون</h3>
+        <h3>العملاء الدائمون</h3>{loyal.length===0 && <p className="muted">لسه مفيش عملاء دائمون. هيظهروا هنا بعد أول طلبات متسلمة من صيدليتك.</p>}
         <table><thead><tr><th>العميل</th><th>طلبات</th><th>إجمالي الشراء</th><th>آخر طلب</th><th></th></tr></thead>
           <tbody>{loyal.map((c) => <tr key={c.name}><td>{c.name}</td><td>{c.orders}</td><td>{egp(c.spend)}</td><td>{c.last}</td>
             <td><button onClick={() => toast(`اتبعت كود خصم مخصص لـ ${c.name} في الشات، ويشتغل على حسابه بس.`)}>ابعت كود مخصص</button></td></tr>)}</tbody></table>
@@ -644,7 +618,7 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
   const delivered = orders.filter((o) => o.status === 'delivered');
   const sales = delivered.reduce((a, o) => a + o.lines.reduce((x, l) => x + l.price * l.qty, 0), 0);
   const ratings = orders.filter((o) => o.rating).map((o) => o.rating!);
-  const days = [42, 58, 51, 73, 66, 89, 77];
+  const days = [0,0,0,0,0,0,0];
   return (
     <section>
       <h2>تقارير الصيدلية</h2>
@@ -732,8 +706,8 @@ function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMe
           ))}
         </div>
         <div className="row wrap">
-          <button className="primary" onClick={() => toast('اختبار اتصال تجريبي نجح، وآخر مزامنة دلوقتي. الربط الحقيقي بجهاز كل صيدلية في الإنتاج.')}>اختبار الاتصال</button>
-          <span className="pill">آخر مزامنة: دلوقتي (محاكاة)</span>
+          <button className="primary" onClick={() => toast('لسه مفيش ربط فعلي بسيستم الصيدلية. اختار طريقة الربط وهنفعّلها مع صيدليتك.')}>اختبار الاتصال</button>
+          <span className="pill">آخر مزامنة: لسه مفيش</span>
           <span className="pill">API key خاص بالصيدلية + Webhook للطلبات</span>
         </div>
       </article>
@@ -761,8 +735,9 @@ function Admin({ joins, setJoins, orders, toast }: { joins: JoinReq[]; setJoins:
         <div><strong>{joins.filter((j) => j.state === 'pending').length}</strong><span>طلب انضمام مستني</span></div>
         <div><strong>{orders.length}</strong><span>طلبات المنصة</span></div>
         <div><strong>{orders.filter((o) => o.status === 'rerouted').length}</strong><span>طلبات اتحولت</span></div>
-        <div><strong>1</strong><span>صيدلية معتمدة (تجريبي)</span></div>
+        <div><strong>0</strong><span>صيدلية معتمدة</span></div>
       </div>
+      {joins.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات انضمام</h3><p className="muted">طلبات الصيدليات الجديدة هتظهر هنا للمراجعة.</p></div>}
       <div className="grid">
         {joins.map((j) => (
           <article className="card" key={j.id}>

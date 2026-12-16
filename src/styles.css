@@ -281,3 +281,26 @@ button.primary{background:linear-gradient(135deg,#138866,#0097a7);color:#fff}
 .rx-img{background:rgba(0,151,167,.12);border-color:#0097a7;color:#7ef0d4}
 .notif-panel{background:#10263f}
 .toast{background:#138866}
+
+/* Clean production pass: solid non-overlapping header, empty states */
+.topbar{position:static;background:linear-gradient(120deg,#0b1830,#0d1f38);border-bottom:1px solid rgba(255,255,255,.1);flex-wrap:nowrap}
+.top-actions{flex:none}
+.brand{flex:1;min-width:0}
+.brand small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty-state{text-align:center;padding:34px 20px}
+.empty-state h3{margin-bottom:6px}
+.link-method{background:#0d1f38;color:#eef6f8;border:1px solid rgba(255,255,255,.12);border-radius:14px}
+.link-method strong{color:#fff;font-size:16px}
+.link-method span{color:#2ee6c8}
+.link-method small{color:#a9c3d4}
+.link-method.active{border-color:#0097a7;background:rgba(0,151,167,.16);box-shadow:none}
+@media(max-width:760px){
+ .topbar{padding:12px 14px;gap:8px}
+ .brand img{width:44px;height:44px}
+ .brand strong{font-size:17px}
+ .brand small{font-size:12px;max-width:38vw}
+ .top-actions{gap:6px}
+ .admin-pill{padding:7px 10px;font-size:13px}
+ .top-actions .ghost{padding:7px 10px;font-size:13px}
+ .avatar-m{display:none}
+}
