@@ -17,11 +17,20 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap add android
-      - name: Apply original Dawaya logo as launcher icon
-        run: |
-          cp -r resources/android-icons/* android/app/src/main/res/
-          sed -i 's/#FFFFFF/#D2D1A3/' android/app/src/main/res/values/ic_launcher_background.xml
       - run: npx cap sync android
+      - name: Apply original Dawaya logo as launcher icon (after cap sync)
+        run: |
+          set -e
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            mkdir -p android/app/src/main/res/mipmap-$d
+            cp resources/android-icons/mipmap-$d/ic_launcher.png android/app/src/main/res/mipmap-$d/ic_launcher.png
+            cp resources/android-icons/mipmap-$d/ic_launcher_round.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png
+            cp resources/android-icons/mipmap-$d/ic_launcher_foreground.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png
+            cmp resources/android-icons/mipmap-$d/ic_launcher_foreground.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png
+          done
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+          sed -i 's/#FFFFFF/#D2D1A3/' android/app/src/main/res/values/ic_launcher_background.xml
+          grep -q '@mipmap/ic_launcher_foreground' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
       - name: Build debug APK
         working-directory: android
         run: ./gradlew assembleDebug
