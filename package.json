@@ -1,1 +1,32 @@
-{"dependencies":{"@capacitor/android":"^9.2.0","@capacitor/core":"^9.2.0","firebase":"^10.14.1","react":"^18.3.1","react-dom":"^18.3.1"},"devDependencies":{"@capacitor/cli":"^9.2.0","@types/react":"^18.3.5","@types/react-dom":"^18.3.5","@vitejs/plugin-react":"^4.3.1","typescript":"~5.5.4","vite":"^5.4.8"},"name":"dawaya-pharmacy","private":true,"scripts":{"build":"vite build","cap:add-android":"npx cap add android","cap:android":"npx cap open android","cap:sync":"npm run build && npx cap sync android","dev":"vite","preview":"vite preview","typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0"}
+{
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "firebase": "^10.14.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
+    "@types/react": "^18.3.5",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.1",
+    "typescript": "~5.5.4",
+    "vite": "^5.4.8"
+  },
+  "name": "dawaya-pharmacy",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "cap:add-android": "npx cap add android",
+    "cap:android": "npx cap open android",
+    "cap:sync": "npm run build && npx cap sync android",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name dawaya-pharmacy",
+    "pages:dev": "npx wrangler pages dev dist"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}

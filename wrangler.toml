@@ -1,0 +1,10 @@
+# Cloudflare Pages — دوايا صيدليات (مشروع منفصل عن دوايا الأساسي)
+name = "dawaya-pharmacy"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-16"
+
+# النشر من GitHub: Cloudflare Pages > Create project > Connect to Git
+# الريبو: MMO277/dawaya-pharmacy — الفرع: main
+# Build command: npm run build — Output directory: dist
+# أو يدويًا: npx wrangler pages deploy dist --project-name dawaya-pharmacy
+# ما تغيّرش DNS ولا مشروع dawaya الحالي من هنا.

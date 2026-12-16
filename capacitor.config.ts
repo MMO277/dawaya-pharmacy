@@ -7,7 +7,6 @@ const config: CapacitorConfig = {
   appId: 'online.dawaya.pharmacy',
   appName: 'دوايا صيدليات',
   webDir: 'dist',
-  bundledWebRuntime: false,
   server: {
     androidScheme: 'https',
     cleartext: true,
