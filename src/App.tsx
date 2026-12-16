@@ -130,7 +130,6 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
-  const [demoMode, setDemoMode] = useState(false);
   const [tab, setTab] = useState<Tab>('orders');
   const [items, setItems] = useState<Item[]>(() => load('dp-items', seedItems));
   const [orders, setOrders] = useState<Order[]>(() => load('dp-orders', seedOrders));
@@ -151,7 +150,7 @@ export default function App() {
     getRedirectResult(auth).catch((e: any) => setAuthError(authErrMsg(e)));
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
-      if (!u) { setAuthLoading(false); if (!demoMode) setRole('guest'); return; }
+      if (!u) { setAuthLoading(false); setRole('guest'); return; }
       try {
         const token = await u.getIdTokenResult().catch(() => null);
         const claim = String((token?.claims as any)?.role || '').toLowerCase();
@@ -200,9 +199,9 @@ export default function App() {
     </main>
   );
 
-  if (authLoading && !demoMode) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز تسجيل الدخول…</p></main>;
-  if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} onPick={(r) => { setDemoMode(true); setRole(r); setTab(r === 'owner' ? 'admin' : 'orders'); }} />;
-  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { setDemoMode(false); await signOut(auth).catch(() => {}); setRole('guest'); }} toast={toast} notice={notice} />;
+  if (authLoading) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز تسجيل الدخول…</p></main>;
+  if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} />;
+  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }} toast={toast} notice={notice} />;
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new').length },
@@ -222,7 +221,7 @@ export default function App() {
           {pharmacyLogo && <img className="ph-logo" src={pharmacyLogo} alt="لوجو الصيدلية" />}
           <div>
             <strong>دوايا <span>صيدليات</span></strong>
-            <small>{demoMode ? (role === 'owner' ? 'مصطفى محمد — صاحب المنصة (تجريبي)' : 'صيدلية النور — معتمدة (تجريبي)') : `${user?.displayName || user?.email || ''} · ${role === 'owner' ? 'صاحب المنصة' : 'صيدلية معتمدة'}`}</small>
+            <small>{`${user?.displayName || user?.email || ''} · ${role === 'owner' ? 'صاحب المنصة' : 'صيدلية معتمدة'}`}</small>
           </div>
         </div>
         <div className="top-actions">
@@ -235,11 +234,11 @@ export default function App() {
             🔔{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
-          <button className="ghost" onClick={async () => { setDemoMode(false); await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
+          <button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
         </div>
       </header>
 
-      <div className="sim-pill">{demoMode ? 'وضع تجريبي · سجّل بـ Google الحقيقي من شاشة الدخول' : 'مسجل بـ Google على نفس Firebase بتاع دوايا · البيانات التشغيلية لسه محلية'}</div>
+      <div className="sim-pill">مسجل بـ Google على نفس Firebase بتاع دوايا · البيانات التشغيلية لسه محلية</div>
       {notice && <div className="toast" role="status">{notice}</div>}
 
       {showNotifs && (
@@ -289,8 +288,7 @@ export default function App() {
   );
 }
 
-function Login({ onPick, authError, setAuthError }: { onPick: (r: Role) => void; authError: string; setAuthError: (s: string) => void }) {
-  const [chooser, setChooser] = useState(false);
+function Login({ authError, setAuthError }: { authError: string; setAuthError: (s: string) => void }) {
   const [busy, setBusy] = useState(false);
   const google = async () => {
     setBusy(true); setAuthError('');
@@ -320,16 +318,6 @@ function Login({ onPick, authError, setAuthError }: { onPick: (r: Role) => void;
         <button className="google-btn" disabled={busy} onClick={google}>
           <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'}
         </button>
-        {!chooser ? (
-          <button className="ghost" onClick={() => setChooser(true)}>دخول تجريبي للمعاينة بس</button>
-        ) : (
-          <div className="chooser">
-            <h2>اختر حساب (تجريبي — معاينة بس)</h2>
-            <button onClick={() => onPick('pharmacy')}><strong>صيدلية النور — معتمدة</strong><small>demo.pharmacy@dawaya.app · دور pharmacy_owner</small></button>
-            <button onClick={() => onPick('owner')}><strong>مصطفى محمد — صاحب المنصة</strong><small>demo.owner@dawaya.app · الإدارة ظاهرة لحسابه بس</small></button>
-            <button onClick={() => onPick('applicant')}><strong>حساب جديد — لسه ما قدمش</strong><small>يقدم طلب انضمام وينتظر الموافقة</small></button>
-          </div>
-        )}
         <ul className="login-points">
           <li>التسجيل مغلق: طلب انضمام + رخصة + موافقة صاحب المنصة.</li>
           <li>كل صيدلية معزولة: طلباتها ومخزونها وشاتها ليها هي بس.</li>
