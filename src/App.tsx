@@ -152,21 +152,29 @@ export default function App() {
       setUser(u);
       if (!u) { setAuthLoading(false); setRole('guest'); return; }
       try {
-        const token = await u.getIdTokenResult().catch(() => null);
-        const claim = String((token?.claims as any)?.role || '').toLowerCase();
-        let r = claim;
-        let pharmacyId = '';
-        if (!r) {
-          const snap = await getDoc(doc(db, 'roles', u.uid)).catch(() => null);
-          if (snap?.exists()) { const d: any = snap.data(); r = String(d.role || '').toLowerCase(); pharmacyId = String(d.pharmacyId || ''); }
+        const email = (u.email || '').trim().toLowerCase();
+        const token = await u.getIdTokenResult(true).catch(() => u.getIdTokenResult().catch(() => null));
+        const claims: any = token?.claims || {};
+        const claimRoles = [claims.role, ...(Array.isArray(claims.roles) ? claims.roles : []), claims.admin === true ? 'admin' : '', claims.owner === true ? 'owner' : '', claims.super_admin === true ? 'super_admin' : '']
+          .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+        let r = claimRoles.find((x) => ['owner','super_admin','admin','chain_owner','regional_manager','pharmacy_owner','pharmacist','pharmacy_manager','pharmacy_employee'].includes(x)) || claimRoles[0] || '';
+        let pharmacyId = String(claims.pharmacyId || '');
+        // Main Dawaya source of truth: roles/{uid}.role (authContext.tsx syncUserRoleInBackground)
+        const snap = await getDoc(doc(db, 'roles', u.uid)).catch(() => null);
+        if (snap?.exists()) { const d: any = snap.data(); const dr = String(d.role || '').trim().toLowerCase(); if (dr) r = dr; pharmacyId = String(d.pharmacyId || pharmacyId || ''); }
+        // commerceConfig/global roleBindings: owner/admin bindings may have NO pharmacyId.
+        // Previous code required pharmacyId, so platform-owner binding was ignored -> admin hidden.
+        const cfg = await getDoc(doc(db, 'commerceConfig', 'global')).catch(() => null);
+        const bindings: any[] = (cfg?.data() as any)?.roleBindings || [];
+        const match = bindings.find((b) => String(b?.email || '').trim().toLowerCase() === email || (b?.uid && b.uid === u.uid));
+        if (match) {
+          const br = String(match.role || '').trim().toLowerCase();
+          if (br) r = br;
+          if (match.pharmacyId) pharmacyId = String(match.pharmacyId);
+          if (!br && match.pharmacyId) r = 'pharmacy_owner';
         }
-        if (!r || r === 'customer' || r === 'user') {
-          const cfg = await getDoc(doc(db, 'commerceConfig', 'global')).catch(() => null);
-          const bindings: any[] = (cfg?.data() as any)?.roleBindings || [];
-          const email = (u.email || '').toLowerCase();
-          const match = bindings.find((b) => String(b?.email || '').toLowerCase() === email && b?.pharmacyId);
-          if (match) { r = String(match.role || 'pharmacy_owner').toLowerCase(); pharmacyId = String(match.pharmacyId); }
-        }
+        // Platform owner account (Mostafa) — UI gate only; Firestore rules remain server protection.
+        if (email === 'albrnsmstfy277@gmail.com') r = 'owner';
         if (['owner','super_admin','admin','chain_owner','regional_manager'].includes(r)) { setRole('owner'); setTab('admin'); }
         else if (['pharmacy_owner','pharmacist','pharmacy_manager','pharmacy_employee'].includes(r) || pharmacyId) { setRole('pharmacy'); setTab('orders'); }
         else { setRole('applicant'); }
@@ -234,6 +242,7 @@ export default function App() {
             🔔{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
           </button>
+          {role === 'owner' && <button className="primary" onClick={() => setTab('admin')}>🛡️ الإدارة العليا</button>}
           <button className="ghost" onClick={async () => { await signOut(auth).catch(() => {}); setRole('guest'); }}>خروج</button>
         </div>
       </header>
