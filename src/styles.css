@@ -304,3 +304,16 @@ button.primary{background:linear-gradient(135deg,#138866,#0097a7);color:#fff}
  .top-actions .ghost{padding:7px 10px;font-size:13px}
  .avatar-m{display:none}
 }
+
+/* Safe-area header fix: never draw under Android status bar, clean mobile header */
+.topbar{padding-top:calc(12px + env(safe-area-inset-top,0px))}
+html.native-app .topbar{padding-top:calc(14px + max(env(safe-area-inset-top,0px),30px))}
+html.native-app .login,html.native-app .splash{padding-top:calc(28px + max(env(safe-area-inset-top,0px),30px))}
+@media(max-width:760px){
+  .topbar{flex-wrap:wrap;row-gap:10px}
+  .brand{flex:1 1 100%}
+  .brand small{max-width:none}
+  .top-actions{flex:1 1 100%;justify-content:space-between}
+  .admin-pill{flex:1;justify-content:center}
+  .avatar-m{display:inline-flex}
+}
