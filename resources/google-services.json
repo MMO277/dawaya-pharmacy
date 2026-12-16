@@ -1,1 +1,92 @@
-{"client":[{"api_key":[{"current_key":"AIzaSyAO4QpSm9mKGoa9XLWogBDMvP6EfMxjwQU"}],"client_info":{"android_client_info":{"package_name":"online.dawaya.pharmacy"},"mobilesdk_app_id":"1:587128607410:android:a65de674049f4f31c9efab"},"oauth_client":[],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1","project_info":{"project_id":"dawaya-343f8","project_number":"587128607410","storage_bucket":"dawaya-343f8.firebasestorage.app"}}
+{
+  "project_info": {
+    "project_number": "587128607410",
+    "project_id": "dawaya-343f8",
+    "storage_bucket": "dawaya-343f8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:587128607410:android:b8efbfe887737c43c9efab",
+        "android_client_info": {
+          "package_name": "com.dawaya.health"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "587128607410-0hkhsnojcibsicvnpi79mk66251s39aj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.dawaya.health",
+            "certificate_hash": "058fca483cff28a9b6286b95ccd1328f7dcc825f"
+          }
+        },
+        {
+          "client_id": "587128607410-fptabf0r8k5q0acu0lfgu4un595i1fjs.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.dawaya.health",
+            "certificate_hash": "594a84af00e97d6da8a9d1fa990ea7d195c8ba18"
+          }
+        },
+        {
+          "client_id": "587128607410-u13fth2scjgs4tbce5eh03ehm72g71n7.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDA2ZkwLktH-b93P6UVSC3jQtOeVq3mF6Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "587128607410-u13fth2scjgs4tbce5eh03ehm72g71n7.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:587128607410:android:a65de674049f4f31c9efab",
+        "android_client_info": {
+          "package_name": "online.dawaya.pharmacy"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "587128607410-m6aa928qqr5bg2fk51e6g25vfl7guobg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "online.dawaya.pharmacy",
+            "certificate_hash": "1e30958cbd137ea0bab16860979b80400c36f595"
+          }
+        },
+        {
+          "client_id": "587128607410-u13fth2scjgs4tbce5eh03ehm72g71n7.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDA2ZkwLktH-b93P6UVSC3jQtOeVq3mF6Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "587128607410-u13fth2scjgs4tbce5eh03ehm72g71n7.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
