@@ -8,9 +8,15 @@ const config: CapacitorConfig = {
   appName: 'دوايا صيدليات',
   webDir: 'dist',
   server: {
+    // Live updates: app loads latest web bundle from Cloudflare Pages on every launch.
+    // Any deploy to dawaya-pharmacy.pages.dev reaches installed app without reinstalling APK.
+    // Native plugins (Google sign-in, notifications) remain available via Capacitor bridge.
+    url: 'https://dawaya-pharmacy.pages.dev',
     androidScheme: 'https',
     cleartext: true,
     allowNavigation: [
+      'dawaya-pharmacy.pages.dev',
+      '*.pages.dev',
       'dawaya.online',
       'www.dawaya.online',
       '*.firebaseapp.com',
