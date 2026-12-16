@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
-import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, type User } from './firebase';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
+import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, type User } from './firebase';
+import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -271,7 +274,17 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
   const [busy, setBusy] = useState(false);
   const google = async () => {
     setBusy(true); setAuthError('');
-    try { await signInWithPopup(auth, googleProvider); }
+    try {
+      if (Capacitor.isNativePlatform()) {
+        // Native account-chooser bottom sheet inside the app, no browser.
+        const result = await FirebaseAuthentication.signInWithGoogle();
+        const idToken = result.credential?.idToken;
+        if (!idToken) throw new Error('لم يصل رمز Google، حاول مرة أخرى');
+        await signInWithCredential(auth, WebGoogleAuthProvider.credential(idToken));
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
+    }
     catch (e: any) {
       const code = String(e?.code || '');
       if (code.includes('popup-blocked') || code.includes('popup-closed') || code.includes('cancelled')) {
