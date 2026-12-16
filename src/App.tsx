@@ -30,66 +30,15 @@ interface Thread { id: string; customer: string; orderId: string; unread: number
 interface Discount { code: string; pct: number; min: number; maxUses: number; used: number; expires: string; active: boolean; target?: string }
 interface JoinReq { id: string; pharmacy: string; owner: string; phone: string; licence: string; area: string; state: 'pending' | 'approved' | 'rejected' }
 
-const seedItems: Item[] = [
-  { id: 'panadol', name: 'بانادول أدفانس 24 قرص', ingredient: 'باراسيتامول 500', price: 62, qty: 18, barcode: '6223001234567', rxOnly: false, lowAt: 5 },
-  { id: 'para-alt', name: 'بارامول 24 قرص', ingredient: 'باراسيتامول 500', price: 48, qty: 12, barcode: '6223001234568', rxOnly: false, lowAt: 5 },
-  { id: 'augmentin', name: 'أوجمنتين 1جم 14 قرص', ingredient: 'أموكسيسيلين/كلافولانيك', price: 176, qty: 0, barcode: '6223001234569', rxOnly: true, lowAt: 3 },
-  { id: 'aug-alt', name: 'هاي بيوتك 1جم 14 قرص', ingredient: 'أموكسيسيلين/كلافولانيك', price: 158, qty: 7, barcode: '6223001234570', rxOnly: true, lowAt: 3 },
-  { id: 'concor', name: 'كونكور 5 مجم 30 قرص', ingredient: 'بيسوبرولول', price: 92, qty: 4, barcode: '6223001234571', rxOnly: true, lowAt: 5 },
-  { id: 'vitc', name: 'فيتامين سي 1000 فوار', ingredient: 'أسكوربيك أسيد', price: 85, qty: 25, barcode: '6223001234572', rxOnly: false, lowAt: 6 },
-];
+const seedItems: any[] = [];
 
-const seedOrders: Order[] = [
-  {
-    id: 'DW-1001', customer: 'أحمد محمود', phone: '0100 000 0001', area: 'مدينة نصر', distanceKm: 2.4,
-    lines: [{ itemId: 'panadol', name: 'بانادول أدفانس 24 قرص', qty: 2, price: 62 }],
-    status: 'new', createdAt: 'من 3 دقائق', minutesLeft: 4,
-  },
-  {
-    id: 'DW-1002', customer: 'سارة علي', phone: '0100 000 0002', area: 'مصر الجديدة', distanceKm: 4.1,
-    lines: [{ itemId: 'augmentin', name: 'أوجمنتين 1جم 14 قرص', qty: 1, price: 176 }],
-    status: 'new', createdAt: 'من 6 دقائق', minutesLeft: 2, rx: true, idCard: true, verified: 'pending',
-    alternative: { from: 'أوجمنتين 1جم', to: 'هاي بيوتك 1جم', price: 158, state: 'waiting' },
-  },
-  {
-    id: 'DW-1003', customer: 'منى حسن', phone: '0100 000 0003', area: 'المعادي', distanceKm: 6.8,
-    lines: [{ itemId: 'concor', name: 'كونكور 5 مجم 30 قرص', qty: 1, price: 92 }, { itemId: 'vitc', name: 'فيتامين سي 1000 فوار', qty: 1, price: 85 }],
-    status: 'preparing', createdAt: 'من 20 دقيقة', minutesLeft: 0, rx: true, idCard: true, verified: 'approved',
-  },
-  {
-    id: 'DW-1004', customer: 'خالد سمير', phone: '0100 000 0004', area: 'التجمع', distanceKm: 8.2,
-    lines: [{ itemId: 'vitc', name: 'فيتامين سي 1000 فوار', qty: 3, price: 85 }],
-    status: 'delivered', createdAt: 'امبارح', minutesLeft: 0, rating: 5,
-  },
-];
+const seedOrders: any[] = [];
 
-const seedThreads: Thread[] = [
-  {
-    id: 't1', customer: 'سارة علي', orderId: 'DW-1002', unread: 2, rx: true,
-    messages: [
-      { from: 'customer', text: 'بعت الروشتة والبطاقة، الاسم واحد زي ما طلبتوا.', time: '12:04', rx: true },
-      { from: 'customer', text: 'الأوجمنتين مش موجود؟ البديل نفس المادة؟', time: '12:05' },
-    ],
-  },
-  {
-    id: 't2', customer: 'أحمد محمود', orderId: 'DW-1001', unread: 1,
-    messages: [{ from: 'customer', text: 'التوصيل هياخد قد إيه؟', time: '12:10' }],
-  },
-  {
-    id: 't3', customer: 'إدارة دوايا', orderId: 'تنبيه منصة', unread: 1,
-    messages: [{ from: 'admin', text: 'راجع حد تنبيه قرب النفاد للأصناف المزمنة.', time: '11:30' }],
-  },
-];
+const seedThreads: any[] = [];
 
-const seedDiscounts: Discount[] = [
-  { code: 'VIP10', pct: 10, min: 1000, maxUses: 50, used: 12, expires: '2027-01-31', active: true },
-  { code: 'WELCOME5', pct: 5, min: 300, maxUses: 200, used: 64, expires: '2027-02-28', active: true },
-];
+const seedDiscounts: any[] = [];
 
-const seedJoins: JoinReq[] = [
-  { id: 'j1', pharmacy: 'صيدلية الشفا', owner: 'د. عمر فاروق', phone: '0100 111 2222', licence: 'رخصة 4821', area: 'المنصورة', state: 'pending' },
-  { id: 'j2', pharmacy: 'صيدلية النور', owner: 'د. هبة سامي', phone: '0100 333 4444', licence: 'رخصة 9130', area: 'طنطا', state: 'pending' },
-];
+const seedJoins: any[] = [];
 
 const loyal = [
   { name: 'خالد سمير', orders: 14, spend: 6420, last: 'امبارح' },
@@ -132,11 +81,11 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState('');
   const [tab, setTab] = useState<Tab>('orders');
-  const [items, setItems] = useState<Item[]>(() => load('dp-items', seedItems));
-  const [orders, setOrders] = useState<Order[]>(() => load('dp-orders', seedOrders));
-  const [threads, setThreads] = useState<Thread[]>(() => load('dp-threads', seedThreads));
-  const [discounts, setDiscounts] = useState<Discount[]>(() => load('dp-discounts', seedDiscounts));
-  const [joins, setJoins] = useState<JoinReq[]>(() => load('dp-joins', seedJoins));
+  const [items, setItems] = useState<Item[]>(() => load('dp-items-v2', seedItems));
+  const [orders, setOrders] = useState<Order[]>(() => load('dp-orders-v2', seedOrders));
+  const [threads, setThreads] = useState<Thread[]>(() => load('dp-threads-v2', seedThreads));
+  const [discounts, setDiscounts] = useState<Discount[]>(() => load('dp-discounts-v2', seedDiscounts));
+  const [joins, setJoins] = useState<JoinReq[]>(() => load('dp-joins-v2', seedJoins));
   const [openState, setOpenState] = useState<'open' | 'busy' | 'closed'>(() => load('dp-open', 'open'));
   const [prep, setPrep] = useState(20);
   const [notice, setNotice] = useState('');
@@ -334,7 +283,7 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
         </div>
         <div className="phone-preview float-a" aria-hidden="true">
           <div className="phone-head"><img src="./brand/dawaya-icon.svg" alt="" /><div><b>داشبورد صيدليتك</b><small><i className="pulse-dot" /> بيستقبل طلبات دلوقتي</small></div><span className="verified-pill">G موثق</span></div>
-          <div className="phone-tiles"><div><strong>12</strong><span>طلبات النهاردة</span></div><div><strong>٣٬٤٥٠ ج.م</strong><span>إيراد اليوم</span></div><div><strong>٢٨٨ ج.م</strong><span>متوسط الطلب</span></div></div>
+          <div className="phone-tiles"><div><strong>12</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div><div><strong>٣٬٤٥٠ ج.م</strong><span>إيراد اليوم</span></div><div><strong>٢٨٨ ج.م</strong><span>متوسط الطلب</span></div></div>
           <div className="phone-order"><div className="row between"><b>طلب جديد — مستني قرارك</b><span className="pill warn">دلوقتي</span></div>
           <p>معاه روشتة · الدفع كاش عند الاستلام</p><div className="phone-progress"><i /></div>
           <div className="row"><button className="primary grow">اقبل وابدأ التجهيز</button><button className="danger-btn">ارفض</button></div></div>
@@ -411,16 +360,16 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
       <div className="row between wrap">
         <h2>الطلبات {openState === 'closed' && <span className="pill danger">الاستقبال مقفول — الصيدلية مخفية/مقفولة عند العميل</span>}
           {openState === 'busy' && <span className="pill warn">مشغول — وقت تجهيز أطول باين للعميل</span>}</h2>
-        <button className="primary" onClick={demoOrder}>محاكاة طلب جديد</button>
+        
       </div>
       <div className="kpis">
-        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new').length}</strong><span>طلبات جديدة مستنية</span></div>
-        <div><i className="kpi-icon"><UnslopIcon name="clipboard" size={20} /></i><strong>{orders.length}</strong><span>طلبات النهاردة</span></div>
-        <div><i className="kpi-icon"><UnslopIcon name="chart" size={20} /></i><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>إيراد النهاردة</span></div>
-        <div><i className="kpi-icon"><UnslopIcon name="calc" size={20} /></i><strong>{orders.length ? egp(Math.round(orders.reduce((a, o) => a + total(o), 0) / orders.length)) : '—'}</strong><span>متوسط قيمة الطلب</span></div>
+        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new').length}</strong><span>طلبات جديدة مستنية</span><small>مفيش حاجة مستنية</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="clipboard" size={20} /></i><strong>{orders.length}</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="chart" size={20} /></i><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>إيراد النهاردة</span><small>0 طلب اتسلم</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="calc" size={20} /></i><strong>{orders.some((o) => o.status === 'delivered') ? egp(Math.round(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0) / Math.max(1, orders.filter((o) => o.status === 'delivered').length))) : '—'}</strong><span>متوسط قيمة الطلب</span><small>من تسليمات النهاردة</small></div>
       </div>
       <section className="card operating-card">
-        <h3>حالة التشغيل دلوقتي</h3>
+        <h3>حالة التشغيل دلوقتي</h3><p className="muted">دي اللي العميل شايفها قبل ما يطلب، فتوقعاته تبقى صح من الأول.</p>
         <div className="op-options">
           {([['open','مفتوحة','بيستقبل طلبات عادي'],['busy','مشغولة','وقت تجهيز أطول باين للعميل'],['closed','مغلقة مؤقتًا','مخفية/مقفولة عند العميل']] as const).map(([v,l,d]) => (
             <button key={v} className={openState === v ? 'active' : ''} onClick={() => { setOpenState(v); toast(`حالة التشغيل: ${l}`); }}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
