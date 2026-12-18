@@ -1,10 +1,23 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { initializeAuth, getAuth, browserLocalPersistence, indexedDBLocalPersistence, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, type User, type Auth } from 'firebase/auth';
-import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { initializeAuth, getAuth, browserLocalPersistence, indexedDBLocalPersistence, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, type User, type Auth } from 'firebase/auth';
+import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, connectFirestoreEmulator } from 'firebase/firestore';
 
 // Same Firebase project as main Dawaya (dawaya-343f8, Spark free plan).
 // Public web client config copied from main Dawaya firebase.ts.
-const firebaseConfig = {
+// Staging/emulator builds may override the whole config via VITE_FIREBASE_*
+// (see .env.staging.example). Without a complete override, production
+// defaults below are used unchanged.
+const env = (import.meta as any).env ?? {};
+const envConfig = {
+  apiKey: env.VITE_FIREBASE_API_KEY,
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: env.VITE_FIREBASE_APP_ID,
+};
+const hasEnvConfig = Boolean(envConfig.apiKey && envConfig.authDomain && envConfig.projectId && envConfig.appId);
+const defaultFirebaseConfig = {
   apiKey: 'AIzaSyAO4QpSm9mKGoa9XLWogBDMvP6EfMxjwQU',
   authDomain: 'dawaya-343f8.firebaseapp.com',
   projectId: 'dawaya-343f8',
@@ -12,6 +25,11 @@ const firebaseConfig = {
   messagingSenderId: '587128607410',
   appId: '1:587128607410:web:7664a329cb54eb17c9efab',
 };
+const firebaseConfig = hasEnvConfig ? envConfig : defaultFirebaseConfig;
+// Fail closed: a staging build must never target the production project.
+if (env.VITE_APP_ENV === 'staging' && firebaseConfig.projectId === 'dawaya-343f8') {
+  throw new Error('[DAWAYA Pharmacies] Staging build resolved to production project dawaya-343f8. Set VITE_FIREBASE_* to the staging project.');
+}
 export const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
 // Explicit LOCAL persistence so the session survives closing/reopening the
@@ -31,6 +49,15 @@ try {
 export const auth = authInstance;
 export const db = getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
-export { signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp };
+export { signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath };
 export type { User };
-export const FIREBASE_PROJECT_ID = 'dawaya-343f8';
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+// Local emulator wiring: OFF by default (VITE_USE_FIREBASE_EMULATORS=true).
+export const usingFirebaseEmulators =
+  env.VITE_USE_FIREBASE_EMULATORS === 'true' && env.VITE_APP_ENV !== 'production';
+if (usingFirebaseEmulators) {
+  const host = env.VITE_FIREBASE_EMULATOR_HOST || '127.0.0.1';
+  try { connectAuthEmulator(auth, `http://${host}:9099`, { disableWarnings: true }); } catch { /* already connected */ }
+  try { connectFirestoreEmulator(db, host, 8080); } catch { /* already connected */ }
+  console.warn(`[DAWAYA Pharmacies] Firebase emulators enabled (${host}). No production data is touched.`);
+}

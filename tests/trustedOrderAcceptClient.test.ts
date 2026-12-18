@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_TRUSTED_BASE_URL, acceptOrderViaTrustedWorker, cancelOrderViaTrustedWorker,
+  mapTrustedDecisions, returnOrderViaTrustedWorker, trustedAcceptEnabled, trustedBaseUrl,
+} from '../src/trustedOrderAcceptClient.ts';
+
+test('no env flag => base defaults to https://dawaya.online (no direct fallback)', () => {
+  assert.equal(trustedBaseUrl(), DEFAULT_TRUSTED_BASE_URL);
+  assert.equal(DEFAULT_TRUSTED_BASE_URL, 'https://dawaya.online');
+  assert.equal(trustedAcceptEnabled(), true);
+});
+
+test('decisions stripped to medId/availability/alternativeMedId, alt only on alternative lines', () => {
+  assert.deepEqual(
+    mapTrustedDecisions([
+      { medId: 'a', availability: 'alternative', alternativeMedId: ' b ', qty: 9 } as any,
+      { medId: 'c', availability: 'unavailable', alternativeMedId: 'x' },
+      { medId: 'd', availability: 'bogus' },
+    ]),
+    [
+      { medId: 'a', availability: 'alternative', alternativeMedId: 'b' },
+      { medId: 'c', availability: 'unavailable' },
+      { medId: 'd', availability: 'available' },
+    ]);
+  assert.deepEqual(mapTrustedDecisions(undefined), []);
+});
+
+const fakeResp = (ok: boolean, status: number, data: any) => ({ ok, status, json: async () => data }) as Response;
+
+test('accept posts {mode:partial,decisions} with bearer ID token to encoded order path', async () => {
+  let seen: any;
+  const r = await acceptOrderViaTrustedWorker({
+    orderId: 'o/1', idToken: 'tok', baseUrl: 'https://staging.example/',
+    decisions: [
+      { medId: 'a', availability: 'available' },
+      { medId: 'b', availability: 'alternative', alternativeMedId: 'c' },
+    ],
+    fetchFn: (async (url: any, opts: any) => { seen = { url, opts }; return fakeResp(true, 200, { ok: true, status: 'awaiting_customer', message: 'done' }); }) as any,
+  });
+  assert.equal(seen.url, 'https://staging.example/api/pharmacy/orders/o%2F1/accept');
+  assert.equal(seen.opts.headers.Authorization, 'Bearer tok');
+  assert.deepEqual(JSON.parse(seen.opts.body), {
+    mode: 'partial',
+    decisions: [
+      { medId: 'a', availability: 'available' },
+      { medId: 'b', availability: 'alternative', alternativeMedId: 'c' },
+    ],
+  });
+  assert.deepEqual([r.ok, r.status, r.already], [true, 'awaiting_customer', false]);
+});
+
+test('cancel and return post {reason} to their endpoints', async () => {
+  const seen: any[] = [];
+  const fetchFn = (async (url: any, opts: any) => {
+    seen.push({ url, body: JSON.parse(opts.body) });
+    return fakeResp(true, 200, { ok: true, status: url.endsWith('/cancel') ? 'cancelled' : 'returned' });
+  }) as any;
+  const c = await cancelOrderViaTrustedWorker({ orderId: 'o1', idToken: 'tok', reason: '  البديل خلص  ', baseUrl: 'https://s.example', fetchFn });
+  const r = await returnOrderViaTrustedWorker({ orderId: 'o1', idToken: 'tok', reason: 'العميل لم يستلم', baseUrl: 'https://s.example', fetchFn });
+  assert.deepEqual(seen, [
+    { url: 'https://s.example/api/pharmacy/orders/o1/cancel', body: { reason: 'البديل خلص' } },
+    { url: 'https://s.example/api/pharmacy/orders/o1/return', body: { reason: 'العميل لم يستلم' } },
+  ]);
+  assert.deepEqual([c.ok, c.status, r.ok, r.status], [true, 'cancelled', true, 'returned']);
+});
+
+test('already-processed maps to ok+already (caller noop, no re-deduct/restore)', async () => {
+  const r = await returnOrderViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', reason: 'x', baseUrl: 'https://s.example',
+    fetchFn: (async () => fakeResp(true, 200, { ok: true, already: true, status: 'returned', message: 'already' })) as any,
+  });
+  assert.deepEqual([r.ok, r.already, r.status], [true, true, 'returned']);
+});
+
+test('fail closed: HTTP error, ok-flag missing, and network error are all not-ok', async () => {
+  const base = { orderId: 'o1', idToken: 'tok', decisions: [{ medId: 'a', availability: 'available' as const }], baseUrl: 'https://s.example' };
+  const httpErr = await acceptOrderViaTrustedWorker({ ...base, fetchFn: (async () => fakeResp(false, 403, { ok: true, status: 'ready' })) as any });
+  assert.equal(httpErr.ok, false);
+  const noOk = await acceptOrderViaTrustedWorker({ ...base, fetchFn: (async () => fakeResp(true, 200, { status: 'ready' })) as any });
+  assert.equal(noOk.ok, false);
+  const net = await acceptOrderViaTrustedWorker({ ...base, fetchFn: (async () => { throw new Error('down'); }) as any });
+  assert.deepEqual([net.ok, net.error], [false, 'NETWORK']);
+  const denied = await acceptOrderViaTrustedWorker({ ...base, fetchFn: (async () => fakeResp(false, 409, { ok: false, error: 'INSUFFICIENT_STOCK', message: 'no stock' })) as any });
+  assert.deepEqual([denied.ok, denied.error, denied.message], [false, 'INSUFFICIENT_STOCK', 'no stock']);
+});
+
+test('no ID token => not-ok and fetch never called', async () => {
+  let calls = 0;
+  const fetchFn = (async () => { calls++; return fakeResp(true, 200, { ok: true }); }) as any;
+  assert.equal((await acceptOrderViaTrustedWorker({ orderId: 'o1', idToken: '', decisions: [], baseUrl: 'https://s.example', fetchFn })).error, 'NO_ID_TOKEN');
+  assert.equal((await cancelOrderViaTrustedWorker({ orderId: 'o1', idToken: '', reason: 'x', baseUrl: 'https://s.example', fetchFn })).error, 'NO_ID_TOKEN');
+  assert.equal(calls, 0);
+});

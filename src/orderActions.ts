@@ -1,0 +1,215 @@
+import { auth, db, doc, getDoc, runTransaction } from './firebase';
+import {
+  acceptOrderViaTrustedWorker,
+  cancelOrderViaTrustedWorker,
+  returnOrderViaTrustedWorker,
+  type TrustedDecision,
+} from './trustedOrderAcceptClient';
+import { planOrderAction, OrderActionError, type PharmacyAction } from './orderTransaction';
+
+/*
+ * Pharmacy order-action runner.
+ *
+ * Stock-affecting actions NEVER write inventory directly from this app:
+ *   - accept (full or partial with alternatives) -> trusted endpoint only
+ *     (VITE_TRUSTED_ACCEPT_BASE_URL, default https://dawaya.online).
+ *     The old silent direct-Firestore accept fallback is removed.
+ *   - cancel of an awaiting_customer order, and return after deduction
+ *     -> trusted endpoint only (it restores stock exactly once).
+ *   - reject before acceptance -> direct status write with the reason,
+ *     no stock change (nothing was deducted). If the cloud order turns
+ *     out to be deducted / awaiting_customer, reject is rerouted to the
+ *     trusted cancel endpoint instead of restoring stock locally.
+ * Progress actions (preparing / delivery / delivered) stay direct, as
+ * Firestore rules allow; they never touch inventory (asserted below).
+ *
+ * Nothing is patched locally before the server/Firestore confirms:
+ * callers update the UI from the Firestore listeners, and any failure
+ * is thrown with an Arabic message.
+ */
+export type RunnerAction = PharmacyAction | 'cancel' | 'return';
+
+export interface RunnerResult {
+  noop: boolean;
+  remoteStatus: string;
+  message: string;
+}
+
+export interface RunnerOptions {
+  /** Required for rejected / cancel / return. */
+  reason?: string;
+  /** Per-line decisions for accept; omitted = every line available. */
+  decisions?: TrustedDecision[];
+}
+
+async function requireIdToken(): Promise<string> {
+  const user = auth?.currentUser;
+  if (!user) {
+    throw new OrderActionError('trusted-no-user', 'لازم تسجل دخولك الأول، ومفيش حاجة اتغيرت.');
+  }
+  try {
+    return await user.getIdToken();
+  } catch {
+    throw new OrderActionError('trusted-token', 'تعذر تجهيز جلسة تسجيل الدخول، ومفيش حاجة اتغيرت. جرّب تاني.');
+  }
+}
+
+async function readCloudOrder(orderId: string): Promise<Record<string, any>> {
+  let order: Record<string, any> | null;
+  try {
+    const snap = await getDoc(doc(db, 'commerceOrders', orderId));
+    order = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  } catch (e: any) {
+    throw new OrderActionError(String(e?.code || 'order-read'),
+      'تعذر قراءة الطلب من السحابة، ومفيش حاجة اتغيرت. جرّب تاني.');
+  }
+  if (!order) throw new OrderActionError('order-not-found', 'الطلب ده مش موجود في السحابة، حدّث الصفحة وجرب تاني.');
+  return order;
+}
+
+function assertOwnPharmacy(order: Record<string, any>, expectedPharmacyId: string): void {
+  const pharmacyId = String(order.pharmacyId || '');
+  if (!pharmacyId) throw new OrderActionError('order-no-pharmacy', 'الطلب ده مش مربوط بصيدلية، ما ينفعش يتنفذ عليه إجراء من هنا.');
+  if (expectedPharmacyId && expectedPharmacyId !== pharmacyId) {
+    throw new OrderActionError('other-pharmacy', 'الطلب ده بتاع صيدلية تانية، ما تقدرش تتصرف فيه.');
+  }
+}
+
+function requireReason(reason: string | undefined, what: string): string {
+  const r = String(reason || '').trim();
+  if (!r) throw new OrderActionError('reason-required', `لازم تكتب سبب ${what} قبل ما تكمل.`);
+  return r;
+}
+
+export async function runOrderAction(
+  orderId: string,
+  action: RunnerAction,
+  expectedPharmacyId: string,
+  opts: RunnerOptions = {},
+): Promise<RunnerResult> {
+  if (action === 'accepted') {
+    const order = await readCloudOrder(orderId);
+    assertOwnPharmacy(order, expectedPharmacyId);
+    const status = String(order.status || 'pending');
+    if (status === 'awaiting_customer') {
+      throw new OrderActionError('awaiting-customer', 'الطلب مستني موافقة العميل على البديل، ما ينفعش يتقبل قبل رده.');
+    }
+    if (!['pending', 'seen'].includes(status)) {
+      throw new OrderActionError('invalid-transition', 'الطلب ده مش في حالة تسمح بالقبول دلوقتي، حدّث الصفحة وراجع حالته.');
+    }
+    const items: any[] = Array.isArray(order.items) ? order.items : [];
+    if (!items.length) throw new OrderActionError('empty-order', 'الطلب ده مفيهوش أصناف، ما ينفعش يتقبل.');
+    // Decisions come from the per-line UI; without them this is a plain
+    // full acceptance, and a line already marked unavailable still blocks.
+    let decisions = opts.decisions;
+    if (!decisions) {
+      const unavailable = items.find((it) => it?.availability === 'unavailable');
+      if (unavailable) {
+        throw new OrderActionError('unavailable-line',
+          `«${String(unavailable.medName || unavailable.medId || 'دواء')}» متعلم إنه غير متوفر، ما ينفعش تقبل الطلب كامل. اقترح بديل أو ارفض الطلب بسبب.`);
+      }
+      decisions = items.map((it) => ({ medId: String(it?.medId || ''), availability: 'available' as const }));
+    }
+    const idToken = await requireIdToken();
+    const result = await acceptOrderViaTrustedWorker({ orderId, idToken, decisions });
+    if (!result.ok || !result.status) {
+      throw new OrderActionError(
+        result.error || 'trusted-accept-failed',
+        result.ok
+          ? 'خدمة قبول الطلبات ردت من غير حالة واضحة، فمش هنأكد القبول من هنا. حدّث الصفحة وراجع حالة الطلب قبل أي محاولة تانية.'
+          : result.message,
+      );
+    }
+    // The server committed order + inventory atomically (or parked the
+    // order in awaiting_customer without deducting the alternative);
+    // Firestore listeners bring the confirmed state back.
+    return { noop: Boolean(result.already), remoteStatus: result.status, message: result.message };
+  }
+
+  if (action === 'cancel' || action === 'return') {
+    const reason = requireReason(opts.reason, action === 'cancel' ? 'الإلغاء' : 'المرتجع');
+    const idToken = await requireIdToken();
+    const result = action === 'cancel'
+      ? await cancelOrderViaTrustedWorker({ orderId, idToken, reason })
+      : await returnOrderViaTrustedWorker({ orderId, idToken, reason });
+    if (!result.ok) throw new OrderActionError(result.error || `trusted-${action}-failed`, result.message);
+    return {
+      noop: Boolean(result.already),
+      remoteStatus: result.status || (action === 'cancel' ? 'cancelled' : 'returned'),
+      message: result.message,
+    };
+  }
+
+  if (action === 'rejected') {
+    const reason = requireReason(opts.reason, 'الرفض');
+    // Decide from the cloud order, inside a transaction so a status race
+    // cannot turn a pre-acceptance reject into a post-deduction one.
+    // This transaction writes ONLY the order status + reason, never stock.
+    let rerouteToCancel = false;
+    const outcome = await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'commerceOrders', orderId);
+      const snap = await tx.get(orderRef);
+      const order: Record<string, any> | null = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+      if (!order) throw new OrderActionError('order-not-found', 'الطلب ده مش موجود في السحابة، حدّث الصفحة وجرب تاني.');
+      assertOwnPharmacy(order, expectedPharmacyId);
+      const status = String(order.status || 'pending');
+      if (['rejected', 'cancelled'].includes(status)) {
+        return { noop: true, remoteStatus: status, message: 'الطلب ده مقفول قبل كده، ومفيش تغيير حصل.' };
+      }
+      if (status === 'awaiting_customer' || order.deducted === true) {
+        // Stock may be involved: only the trusted endpoint may restore it.
+        rerouteToCancel = true;
+        return { noop: false, remoteStatus: status, message: '' };
+      }
+      if (!['pending', 'seen'].includes(status)) {
+        throw new OrderActionError('reject-after-accept',
+          'الطلب ده اتقبل واتخصم من المخزون، فمفيش رفض بعد القبول — استخدم «مرتجع / العميل لم يستلم» لو الطلب رجع.');
+      }
+      tx.update(orderRef, { status: 'rejected', rejectionReason: reason, updatedAt: Date.now() });
+      return { noop: false, remoteStatus: 'rejected', message: 'اترفض الطلب، والمخزون ما اتغيرش لأنه ما كانش مخصوم.' };
+    }).catch((e: any) => {
+      if (e instanceof OrderActionError) throw e;
+      const code = String(e?.code || '');
+      throw new OrderActionError(code || 'firestore-error',
+        code.includes('permission-denied')
+          ? 'Firestore رفض رفض الطلب (صلاحيات)، ومفيش حاجة اتغيرت. لو المشكلة بتتكرر، راجع ربط حسابك بالصيدلية.'
+          : `رفض الطلب ما كملش في السحابة ومفيش حاجة اتغيرت. جرّب تاني.${code ? ` (${code})` : ''}`);
+    });
+    if (rerouteToCancel) {
+      return runOrderAction(orderId, 'cancel', expectedPharmacyId, { reason });
+    }
+    return outcome;
+  }
+
+  // Progress actions (preparing / delivery / delivered): direct, rules
+  // allow, and the planner must not produce inventory writes for them.
+  try {
+    return await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'commerceOrders', orderId);
+      const snap = await tx.get(orderRef);
+      const order = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+      const plan = planOrderAction({
+        order,
+        privateData: null,
+        publicPharmacy: null,
+        action,
+        expectedPharmacyId,
+        now: Date.now(),
+      });
+      if (Object.keys(plan.inventoryEntries).length) {
+        throw new OrderActionError('stock-write-blocked', 'الإجراء ده كان هيعدل المخزون مباشرة، فاتوقف. مفيش حاجة اتغيرت.');
+      }
+      if (!plan.noop) tx.update(orderRef, plan.orderPatch);
+      return { noop: plan.noop, remoteStatus: plan.remoteStatus, message: plan.message };
+    });
+  } catch (e: any) {
+    if (e instanceof OrderActionError) throw e;
+    const code = String(e?.code || '');
+    throw new OrderActionError(
+      code || 'firestore-error',
+      code.includes('permission-denied')
+        ? 'Firestore رفض العملية (صلاحيات). مفيش حاجة اتغيرت لا في الطلب ولا في المخزون. لو المشكلة بتتكرر، راجع ربط حسابك بالصيدلية.'
+        : `العملية ما كملتش في السحابة ومفيش حاجة اتغيرت. جرّب تاني.${code ? ` (${code})` : ''}`,
+    );
+  }
+}

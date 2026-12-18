@@ -2,14 +2,24 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
-import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, type User } from './firebase';
+import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, type User } from './firebase';
+import { runOrderAction } from './orderActions';
+import {
+  ORDER_STATUS_LABEL, REASON_PRESETS, buildDecisionPayload, canDecideLines, canReject, canReturn,
+  isPartialDecision, mapRemoteOrderStatus, parseCatalogue, rankInventoryAlternatives, resolveReason,
+  searchCatalogue, unitLabelAr, validateLineChoices,
+  type AlternativeCandidate, type CatalogueEntry, type LineChoice, type ReasonKind, type UiOrderStatus,
+} from './orderDecisions';
+import { unitRulesMirrorPatch } from './unitRules.ts';
+import { resolveStaffRole, ADMIN_ROLES, PHARMACY_ROLES } from './roleResolution';
+import { buildOperatingStatusPatch, shouldApplyRemoteOperatingStatus, type OperatingStatus } from './pharmacyRegistry';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
-import { acceptOrderViaTrustedWorker } from './trustedOrderAcceptClient';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
  * تسجيل Google حقيقي على نفس Firebase بتاع دوايا الأساسي (dawaya-343f8).
- * الدور بييجي من roles/{uid} أو commerceConfig/global roleBindings.
+ * الدور بييجي من claims أو roles/{uid} أو commerceStaffRoles/{email} بس (P0-2).
+ * commerceConfig/global مش مصدر صلاحيات لأنه مقروء لأي مستخدم مسجل.
  * الطلبات/الروشتات/المخزون مربوطة Firestore بنفس مجموعات دوايا الأساسي:
  * commerceOrders, commerceRxThreads, commercePharmacyPrivate/{pharmacyId}.inventories
  * العزل: الصيدلية تقرأ pharmacyId بتاعها بس، وصاحب المنصة يقرأ الكل (قواعد Firestore هي الحماية).
@@ -17,18 +27,23 @@ import { acceptOrderViaTrustedWorker } from './trustedOrderAcceptClient';
 
 type Role = 'guest' | 'applicant' | 'pharmacy' | 'owner';
 type Tab = 'orders' | 'messages' | 'inventory' | 'discount' | 'reports' | 'account' | 'admin';
-type OrderStatus = 'new' | 'accepted' | 'preparing' | 'delivery' | 'delivered' | 'rejected' | 'rerouted';
+type OrderStatus = UiOrderStatus;
 
 interface Item {
   id: string; name: string; ingredient: string; price: number; qty: number;
   barcode: string; rxOnly: boolean; lowAt: number;
 }
-interface OrderLine { itemId: string; name: string; qty: number; price: number; unit?: string }
+interface OrderLine {
+  itemId: string; name: string; qty: number; price: number;
+  unit?: string; ingredient?: string;
+  availability?: 'available' | 'unavailable' | 'alternative';
+  alternative?: { medId: string; name: string; price?: number };
+}
 interface Order {
   id: string; customer: string; phone: string; area: string; distanceKm: number;
   lines: OrderLine[]; status: OrderStatus; createdAt: string; minutesLeft: number;
   rx?: boolean; idCard?: boolean; verified?: 'pending' | 'approved' | 'rejected';
-  alternative?: { from: string; to: string; price: number; state: 'waiting' | 'approved' | 'declined' };
+  rejectionReason?: string; returnReason?: string; deducted?: boolean;
   rating?: number; discount?: string;
 }
 interface Msg { from: 'customer' | 'pharmacy' | 'admin'; text: string; time: string; rx?: boolean }
@@ -56,10 +71,7 @@ const linkMethods = [
   { id: 'manual', name: 'إدخال يدوي', speed: 'يدوي', need: 'تعديل من التطبيق', desc: 'آخر حل لو مفيش أي ربط: الكميات والأسعار تتعدل من هنا.' },
 ];
 
-const statusLabel: Record<OrderStatus, string> = {
-  new: 'جديد — مستني قبول', accepted: 'اتقبل', preparing: 'بيتجهز', delivery: 'في التوصيل',
-  delivered: 'اتسلم', rejected: 'اترفض', rerouted: 'اتحوّل لصيدلية تانية',
-};
+const statusLabel: Record<OrderStatus, string> = ORDER_STATUS_LABEL;
 
 function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback; } catch { return fallback; }
@@ -96,7 +108,8 @@ export default function App() {
   const [threads, setThreads] = useState<Thread[]>(() => load('dp-threads-v3', seedThreads));
   const [discounts, setDiscounts] = useState<Discount[]>(() => load('dp-discounts-v3', seedDiscounts));
   const [joins, setJoins] = useState<JoinReq[]>(() => load('dp-joins-v3', seedJoins));
-  const [openState, setOpenState] = useState<'open' | 'busy' | 'closed'>(() => load('dp-open', 'open'));
+  const [openState, setOpenState] = useState<OperatingStatus>(() => load('dp-open', 'open'));
+  const openStateChangedAt = useRef(0);
   const [prep, setPrep] = useState(20);
   const [notice, setNotice] = useState('');
   const [showNotifs, setShowNotifs] = useState(false);
@@ -125,30 +138,24 @@ export default function App() {
       try {
         const email = (u.email || '').trim().toLowerCase();
         const token = await u.getIdTokenResult(true).catch(() => u.getIdTokenResult().catch(() => null));
-        const claims: any = token?.claims || {};
-        const claimRoles = [claims.role, ...(Array.isArray(claims.roles) ? claims.roles : []), claims.admin === true ? 'admin' : '', claims.owner === true ? 'owner' : '', claims.super_admin === true ? 'super_admin' : '']
-          .map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
-        let r = claimRoles.find((x) => ['owner','super_admin','admin','chain_owner','regional_manager','pharmacy_owner','pharmacist','pharmacy_manager','pharmacy_employee'].includes(x)) || claimRoles[0] || '';
-        let pharmacyId = String(claims.pharmacyId || '');
-        // Main Dawaya source of truth: roles/{uid}.role (authContext.tsx syncUserRoleInBackground)
-        const snap = await getDoc(doc(db, 'roles', u.uid)).catch(() => null);
-        if (snap?.exists()) { const d: any = snap.data(); const dr = String(d.role || '').trim().toLowerCase(); if (dr) r = dr; pharmacyId = String(d.pharmacyId || pharmacyId || ''); }
-        // commerceConfig/global roleBindings: owner/admin bindings may have NO pharmacyId.
-        // Previous code required pharmacyId, so platform-owner binding was ignored -> admin hidden.
-        const cfg = await getDoc(doc(db, 'commerceConfig', 'global')).catch(() => null);
-        const bindings: any[] = (cfg?.data() as any)?.roleBindings || [];
-        const match = bindings.find((b) => String(b?.email || '').trim().toLowerCase() === email || (b?.uid && b.uid === u.uid));
-        if (match) {
-          const br = String(match.role || '').trim().toLowerCase();
-          if (br) r = br;
-          if (match.pharmacyId) pharmacyId = String(match.pharmacyId);
-          if (!br && match.pharmacyId) r = 'pharmacy_owner';
-        }
-        // Platform owner account (Mostafa) — UI gate only; Firestore rules remain server protection.
-        if (email === 'albrnsmstfy277@gmail.com') r = 'owner';
+        // P0-2: trusted sources only — claims, roles/{uid}, and this user's own
+        // commerceStaffRoles/{email} document. commerceConfig/global is readable
+        // by every signed-in user and is never a source of staff roles, and there
+        // is no hardcoded owner email (rules trust claims + roles/{uid} only).
+        const [roleSnap, staffSnap] = await Promise.all([
+          getDoc(doc(db, 'roles', u.uid)).catch(() => null),
+          email ? getDoc(doc(db, 'commerceStaffRoles', email)).catch(() => null) : Promise.resolve(null),
+        ]);
+        const { role: r, pharmacyId } = resolveStaffRole({
+          uid: u.uid,
+          email,
+          claims: token?.claims || {},
+          roleDoc: roleSnap?.exists() ? (roleSnap.data() as any) : null,
+          staffDoc: staffSnap?.exists() ? (staffSnap.data() as any) : null,
+        });
         setPharmacyId(pharmacyId);
-        if (['owner','super_admin','admin','chain_owner','regional_manager'].includes(r)) { setRole('owner'); setTab('admin'); }
-        else if (['pharmacy_owner','pharmacist','pharmacy_manager','pharmacy_employee'].includes(r) || pharmacyId) { setRole('pharmacy'); setTab('orders'); }
+        if (ADMIN_ROLES.includes(r)) { setRole('owner'); setTab('admin'); }
+        else if (PHARMACY_ROLES.includes(r) || pharmacyId) { setRole('pharmacy'); setTab('orders'); }
         else { setRole('applicant'); }
       } catch (e: any) { setAuthError(authErrMsg(e)); setRole('applicant'); }
       setAuthLoading(false);
@@ -160,24 +167,67 @@ export default function App() {
   // Live Firestore wiring — same collections as main Dawaya.
   useEffect(() => {
     if (!user || (role !== 'pharmacy' && role !== 'owner')) return;
-    const mapStatus = (st: string): OrderStatus => ({pending:'new',awaiting_customer:'new',ready:'preparing',partial_ready:'preparing',picked_up:'delivery',delivered:'delivered',rejected:'rejected',customer_declined:'rejected',cancelled:'rejected',returned:'rejected',partial_return:'delivery'} as any)[st] || 'new';
+    const mapLine = (l: any): OrderLine => ({
+      itemId: l.medId || l.medName, name: l.medName || '', qty: Number(l.qty || 0), price: Number(l.unitPrice || 0),
+      unit: l.unit || 'box', ingredient: l.ingredient || l.activeIngredient || '',
+      availability: ['available', 'unavailable', 'alternative'].includes(l.availability) ? l.availability : undefined,
+      alternative: (l.alternativeMedId || l.alternative?.medId)
+        ? { medId: l.alternativeMedId || l.alternative.medId,
+            name: l.alternativeName || l.alternative?.name || l.alternative?.medName || '',
+            price: Number(l.alternativePrice ?? l.alternative?.price ?? l.alternative?.unitPrice ?? 0) || undefined }
+        : undefined,
+    });
     const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '', area: d.pharmacyName || '', distanceKm: 0,
-      lines: (d.items || []).map((l: any) => ({ itemId: l.medId || l.medName, name: l.medName || '', qty: Number(l.qty || 0), price: Number(l.unitPrice || 0), unit: l.unit || 'box' })),
-      status: mapStatus(String(d.status || 'pending')), createdAt: d.time || '', minutesLeft: 4, rating: d.rating?.stars });
+      lines: (d.items || []).map(mapLine),
+      status: mapRemoteOrderStatus(String(d.status || 'pending')), createdAt: d.time || '', minutesLeft: 4, rating: d.rating?.stars,
+      rejectionReason: d.rejectionReason || d.cancelReason || '', returnReason: d.returnReason || '', deducted: d.deducted === true });
     const onErr = (e: any) => setSyncError('تعذر مزامنة الطلبات من Firestore: ' + String(e?.code || e?.message || e));
     const ordersQ = role === 'owner' ? collection(db, 'commerceOrders') : query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId));
     const unsubOrders = pharmacyId || role === 'owner' ? onSnapshot(ordersQ, (snap) => setOrders(snap.docs.map((x) => mapOrder({ id: x.id, ...x.data() }))), onErr) : () => {};
     const rxQ = role === 'owner' ? collection(db, 'commerceRxThreads') : query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId));
     const unsubRx = pharmacyId || role === 'owner' ? onSnapshot(rxQ, (snap) => setThreads(snap.docs.map((x) => { const d: any = x.data(); return { id: x.id, customer: d.patientName || 'عميل دوايا', orderId: x.id, unread: d.status === 'waiting_pharmacist' ? 1 : 0, rx: true,
       messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }; })), onErr) : () => {};
+    // Phase 3.4: repair the private conversion mirror from the canonical
+    // public unitRules on open, so the first accept already converts a
+    // custom pack correctly. Conversion only — no prices, no inventory
+    // field is touched, and an absent public map never wipes the mirror.
+    let publicUnitRules: any = undefined;
+    let privateUnitRules: any = undefined;
+    let mirrorChecked = '';
+    const maybeRepairUnitRulesMirror = () => {
+      if (!pharmacyId || publicUnitRules === undefined || privateUnitRules === undefined) return;
+      const signature = JSON.stringify([publicUnitRules, privateUnitRules]);
+      if (signature === mirrorChecked) return;
+      mirrorChecked = signature;
+      const patch = unitRulesMirrorPatch(publicUnitRules, privateUnitRules);
+      if (patch) {
+        void setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId),
+          { pharmacyId, unitRules: patch }, { mergeFields: ['pharmacyId', 'unitRules'] }).catch(onErr);
+      }
+    };
     let unsubInv = () => {};
     if (pharmacyId) unsubInv = onSnapshot(doc(db, 'commercePharmacyPrivate', pharmacyId), (snap) => {
+      privateUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
+      maybeRepairUnitRulesMirror();
       const inv: any = snap.data()?.inventories || {};
       const list: Item[] = Object.entries(inv).map(([medId, v]: any) => ({ id: medId, name: v.medName || medId, ingredient: v.ingredient || '', price: Number(v.boxPrice || v.price || 0),
         qty: Number(v.warehouseBoxes ?? v.qty ?? 0), barcode: v.barcode || '', rxOnly: !!v.rxOnly, lowAt: Number(v.minShelfBoxes ?? 3) }));
       if (list.length) { setItems(list); setPricesUploaded(true); }
     }, onErr);
-    return () => { unsubOrders(); unsubRx(); unsubInv(); };
+    // P1: operating status is registry data, not device data. It lives on
+    // commercePharmacies/{canonicalId} so the patient app and every device
+    // of the pharmacy see the same open/busy/closed state. localStorage is
+    // only a cache for first paint.
+    let unsubProfile = () => {};
+    if (pharmacyId) unsubProfile = onSnapshot(doc(db, 'commercePharmacies', pharmacyId), (snap) => {
+      publicUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
+      maybeRepairUnitRulesMirror();
+      const remote = shouldApplyRemoteOperatingStatus(snap.data() as any, openStateChangedAt.current);
+      if (remote) setOpenState(remote);
+      const prepRemote = Number((snap.data() as any)?.prepMinutes);
+      if (Number.isFinite(prepRemote) && prepRemote > 0) setPrep(prepRemote);
+    }, onErr);
+    return () => { unsubOrders(); unsubRx(); unsubInv(); unsubProfile(); };
   }, [user, role, pharmacyId]);
   useEffect(() => { save('dp-items', items); }, [items]);
   useEffect(() => { save('dp-orders', orders); }, [orders]);
@@ -193,6 +243,20 @@ export default function App() {
   const unread = threads.reduce((a, t) => a + t.unread, 0);
   const lowItems = items.filter((i) => i.qty <= i.lowAt);
   const toast = (m: string) => { setNotice(m); setTimeout(() => setNotice(''), 4200); };
+  // Cloud-first: the UI flips only after Firestore confirms, and a failure
+  // is shown honestly instead of claiming the pharmacy state changed.
+  const updateOpenState = async (next: OperatingStatus) => {
+    if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فحالة التشغيل مش هتتزامن.'); return; }
+    try {
+      const patch = buildOperatingStatusPatch(next, prep, Date.now());
+      await setDoc(doc(db, 'commercePharmacies', pharmacyId), patch, { merge: true });
+      openStateChangedAt.current = patch.updatedAt;
+      setOpenState(next);
+      toast(next === 'open' ? 'الصيدلية مفتوحة وبتستقبل طلبات.' : next === 'busy' ? 'الصيدلية مشغولة — وقت تجهيز أطول باين للعميل.' : 'الاستقبال اتقفل مؤقتًا.');
+    } catch (e: any) {
+      toast('تعذر حفظ حالة التشغيل في السحابة، الحالة ما اتغيرتش. ' + String(e?.code || e?.message || ''));
+    }
+  };
 
   if (splash) return (
     <main className="splash">
@@ -207,7 +271,7 @@ export default function App() {
   if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOutEverywhere(); setRole('guest'); }} toast={toast} notice={notice} />;
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new').length },
+    { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new' || o.status === 'seen').length },
     { id: 'messages', label: 'الرسائل والروشتات', badge: unread },
     { id: 'inventory', label: 'المخزون' },
     { id: 'discount', label: 'الخصم' },
@@ -229,8 +293,8 @@ export default function App() {
         </div>
         <div className="top-actions">
           <button className="icon-btn" aria-label="التنبيهات" onClick={() => setShowNotifs(!showNotifs)}>
-            <UnslopIcon name="bell" size={19} />{(orders.filter((o) => o.status === 'new').length + unread + lowItems.length) > 0 &&
-              <em>{orders.filter((o) => o.status === 'new').length + unread + lowItems.length}</em>}
+            <UnslopIcon name="bell" size={19} />{(orders.filter((o) => o.status === 'new' || o.status === 'seen').length + unread + lowItems.length) > 0 &&
+              <em>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length + unread + lowItems.length}</em>}
           </button>
           {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : <><UnslopIcon name="lock" size={15} /> إدارة دوايا</>}</button>}
           <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={async () => { await signOutEverywhere(); setRole('guest'); }}>خروج</button>
@@ -238,17 +302,17 @@ export default function App() {
       </header>
 
       
-      <button className="open-bar" onClick={() => setOpenState(openState === 'open' ? 'closed' : 'open')}><span className={openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />{openState === 'open' ? 'مفتوحة — بيستقبل طلبات' : openState === 'busy' ? 'مشغولة — وقت تجهيز أطول' : 'مغلقة مؤقتًا'}</button>
+      <button className="open-bar" onClick={() => void updateOpenState(openState === 'open' ? 'closed' : 'open')}><span className={openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />{openState === 'open' ? 'مفتوحة — بيستقبل طلبات' : openState === 'busy' ? 'مشغولة — وقت تجهيز أطول' : 'مغلقة مؤقتًا'}</button>
       {notice && <div className="toast" role="status">{notice}</div>}
 
       {showNotifs && (
         <section className="notif-panel card">
           <div className="row between"><h2>التنبيهات</h2><button className="ghost" onClick={() => setShowNotifs(false)}>إغلاق</button></div>
           <ul>
-            {orders.filter((o) => o.status === 'new').map((o) => <li key={o.id}>طلب جديد {o.id} من {o.customer} — فاضل {o.minutesLeft} دقائق للقبول قبل التحويل التلقائي.</li>)}
+            {orders.filter((o) => o.status === 'new' || o.status === 'seen').map((o) => <li key={o.id}>طلب جديد {o.id} من {o.customer} — فاضل {o.minutesLeft} دقائق للقبول قبل التحويل التلقائي.</li>)}
             {threads.filter((t) => t.unread).map((t) => <li key={t.id}>{t.unread} رسالة جديدة من {t.customer} ({t.orderId}).</li>)}
             {lowItems.map((i) => <li key={i.id}>صنف قرب يخلص: {i.name} — فاضل {i.qty}.</li>)}
-            {!orders.some((o) => o.status === 'new') && !unread && !lowItems.length && <li>مفيش تنبيهات جديدة.</li>}
+            {!orders.some((o) => o.status === 'new' || o.status === 'seen') && !unread && !lowItems.length && <li>مفيش تنبيهات جديدة.</li>}
           </ul>
         </section>
       )}
@@ -262,7 +326,7 @@ export default function App() {
       </nav>
 
       <main className="content">
-        {tab === 'orders' && <Orders orders={orders} setOrders={setOrders} items={items} setItems={setItems} pharmacyId={pharmacyId} openState={openState} setOpenState={setOpenState} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
+        {tab === 'orders' && <Orders orders={orders} items={items} pharmacyId={pharmacyId} openState={openState} setOpenState={(v: OperatingStatus) => void updateOpenState(v)} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
         {tab === 'messages' && <Messages threads={threads} setThreads={setThreads} retention={retention} toast={toast} orders={orders} setOrders={setOrders} />}
         {tab === 'inventory' && <Inventory items={items} setItems={setItems} toast={toast} pricesUploaded={pricesUploaded} setPricesUploaded={setPricesUploaded} />}
         {tab === 'discount' && <Discounts discounts={discounts} setDiscounts={setDiscounts} toast={toast} />}
@@ -386,64 +450,200 @@ function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: 
   );
 }
 
-function Orders({ orders, setOrders, items, setItems, openState, setOpenState, prep, toast, goMessages, pharmacyId }: {
-  orders: Order[]; setOrders: (o: Order[]) => void; items: Item[]; setItems: (i: Item[]) => void; pharmacyId?: string;
+/* Public catalogue for alternative search: fetched once, cached in
+ * memory, results capped. Inventory candidates always come first. */
+let catalogueCache: Promise<CatalogueEntry[]> | null = null;
+function loadCatalogue(): Promise<CatalogueEntry[]> {
+  if (!catalogueCache) {
+    catalogueCache = fetch('https://dawaya.online/data/dawaya_medicines_search_index.json')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((raw) => parseCatalogue(raw))
+      .catch(() => { catalogueCache = null; return [] as CatalogueEntry[]; });
+  }
+  return catalogueCache;
+}
+
+function AlternativeSearch({ line, items, selected, onSelect }: {
+  line: OrderLine; items: Item[];
+  selected?: LineChoice;
+  onSelect: (c: AlternativeCandidate) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [catalogue, setCatalogue] = useState<CatalogueEntry[] | null>(null);
+  const [catalogueError, setCatalogueError] = useState(false);
+  // The original medicine's ingredient: from the line, else from inventory.
+  const ingredient = line.ingredient || items.find((i) => i.id === line.itemId)?.ingredient || '';
+
+  useEffect(() => {
+    let alive = true;
+    loadCatalogue().then((entries) => {
+      if (!alive) return;
+      if (entries.length) setCatalogue(entries); else setCatalogueError(true);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  const fromInventory = rankInventoryAlternatives(items, query, ingredient, line.itemId, 6);
+  const fromCatalogue = catalogue
+    ? searchCatalogue(catalogue, query, ingredient, new Set([line.itemId, ...fromInventory.map((c) => c.id)]), 6)
+    : [];
+  const results = [...fromInventory, ...fromCatalogue];
+
+  const renderCandidate = (c: AlternativeCandidate) => (
+    <button key={`${c.source}-${c.id}`} type="button"
+      className={`alt-result${selected?.alternativeId === c.id ? ' active' : ''}`}
+      onClick={() => onSelect(c)}>
+      <span className="alt-result-main">
+        <b>{c.name}</b>
+        <small>{c.ingredient || 'المادة الفعالة مش مكتوبة'}{c.source === 'inventory'
+          ? ` · من مخزونك — المتاح ${c.stock}` : ' · من كتالوج دوايا'}</small>
+      </span>
+      {c.sameIngredient && <span className="pill">نفس المادة الفعالة</span>}
+      <strong>{c.price ? egp(c.price) : 'السعر عند التأكيد'}</strong>
+    </button>
+  );
+
+  return (
+    <div className="alt-search">
+      <input value={query} onChange={(e) => setQuery(e.target.value)}
+        placeholder="دوّر على البديل بالاسم أو المادة الفعالة…" aria-label={`بحث بديل لـ${line.name}`} />
+      {selected?.alternativeId && (
+        <p className="pill">البديل المختار: {selected.alternativeName}
+          {selected.alternativePrice ? ` — ${egp(selected.alternativePrice)}` : ''} · مش هيتخصم من المخزون غير بعد موافقة العميل</p>
+      )}
+      <div className="alt-results">
+        {results.map(renderCandidate)}
+        {!results.length && (
+          <p className="muted">{catalogue === null && !catalogueError
+            ? 'بندوّر في مخزونك وكتالوج دوايا…'
+            : 'مفيش نتائج مطابقة — جرّب اسم تاني أو اختار «غير متوفر».'}</p>
+        )}
+        {catalogueError && <p className="muted">تعذر تحميل كتالوج دوايا، البحث شغال على مخزونك بس.</p>}
+      </div>
+    </div>
+  );
+}
+
+const REASON_SHEET_COPY: Record<ReasonKind, { title: string; confirm: string; note: string }> = {
+  reject: {
+    title: 'رفض الطلب بسبب',
+    confirm: 'تأكيد الرفض',
+    note: 'السبب هيوصل للعميل. الرفض قبل القبول، فالمخزون مش هيتغير.',
+  },
+  cancel: {
+    title: 'إلغاء الطلب بسبب',
+    confirm: 'تأكيد الإلغاء',
+    note: 'الطلب مستني موافقة العميل على البديل. الإلغاء هيقفل الطلب وأي كمية مخصومة هترجع للمخزون.',
+  },
+  return: {
+    title: 'مرتجع / العميل لم يستلم',
+    confirm: 'تأكيد المرتجع',
+    note: 'الكمية المخصومة هترجع للمخزون مرة واحدة بس، وحالة الطلب هتبقى «مرتجع».',
+  },
+};
+
+function ReasonSheet({ kind, order, busy, onClose, onConfirm }: {
+  kind: ReasonKind; order: Order; busy: boolean;
+  onClose: () => void; onConfirm: (reason: string) => void;
+}) {
+  const [preset, setPreset] = useState('');
+  const [custom, setCustom] = useState('');
+  const reason = resolveReason(preset, custom);
+  const copy = REASON_SHEET_COPY[kind];
+  return (
+    <div className="sheet-backdrop" role="presentation" onClick={() => !busy && onClose()}>
+      <section className="sheet" role="dialog" aria-modal="true" aria-label={copy.title}
+        onClick={(e) => e.stopPropagation()}>
+        <div className="row between"><h3>{copy.title}</h3>
+          <button className="ghost" disabled={busy} onClick={onClose}>إغلاق</button></div>
+        <p className="muted">طلب {order.id} · {order.customer}. {copy.note}</p>
+        <div className="reason-presets">
+          {REASON_PRESETS[kind].map((r) => (
+            <button key={r} type="button" disabled={busy}
+              className={preset === r && !custom.trim() ? 'active' : ''}
+              onClick={() => setPreset(r)}>{r}</button>
+          ))}
+        </div>
+        <label>أو اكتب السبب بنفسك
+          <textarea rows={2} value={custom} disabled={busy}
+            onChange={(e) => setCustom(e.target.value)} placeholder="السبب اللي هيشوفه العميل…" />
+        </label>
+        {!reason && <p className="muted">السبب مطلوب — اختار سبب جاهز أو اكتبه.</p>}
+        <div className="row wrap">
+          <button className="danger-btn grow" disabled={busy || !reason}
+            onClick={() => onConfirm(reason)}>{busy ? 'بيتنفذ…' : copy.confirm}</button>
+          <button disabled={busy} onClick={onClose}>رجوع</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Orders({ orders, items, openState, setOpenState, prep, toast, goMessages, pharmacyId }: {
+  orders: Order[]; items: Item[]; pharmacyId?: string;
   openState: string; setOpenState: (s: 'open'|'busy'|'closed') => void; prep: number; toast: (m: string) => void; goMessages: () => void;
 }) {
   const total = (o: Order) => o.lines.reduce((a, l) => a + l.price * l.qty, 0);
   const [busyOrderId, setBusyOrderId] = useState('');
-  const act = async (o: Order, status: OrderStatus) => {
-    if (busyOrderId) return;
-    if (status === 'accepted') {
-      if (o.verified === 'pending') return toast('لازم تتحقق من الروشتة والبطاقة وتوافق قبل قبول الطلب.');
-      if (o.alternative?.state === 'waiting') return toast('البديل مستني موافقة العميل الصريحة، ما ينفعش تقبل قبل رده.');
-      // Trusted acceptance ONLY: the production endpoint reprices, deducts
-      // stock exactly once and commits atomically. No direct Firestore
-      // write and no fallback on error (rules deny direct acceptance);
-      // listeners bring the confirmed state back.
-      setBusyOrderId(o.id);
-      try {
-        const user = auth?.currentUser;
-        if (!user) throw new Error('لازم تسجل دخولك الأول عشان تقبل الطلب، فالطلب ما اتقبلش ومفيش حاجة اتخصمت.');
-        let idToken: string;
-        try { idToken = await user.getIdToken(); }
-        catch { throw new Error('تعذر تجهيز جلسة تسجيل الدخول لقبول الطلب، فالطلب ما اتقبلش ومفيش حاجة اتخصمت. جرّب تاني.'); }
-        const result = await acceptOrderViaTrustedWorker({
-          orderId: o.id, idToken, mode: 'full',
-          decisions: o.lines.map(() => ({ availability: 'available' as const })),
-          expectedItems: o.lines.map((l) => ({ medId: l.itemId, unit: l.unit || 'box', qty: l.qty })),
-        });
-        if (!result.ok || !result.status) {
-          throw new Error(result.ok
-            ? 'خدمة قبول الطلبات ردت من غير حالة واضحة، فمش هنأكد القبول من هنا. حدّث الصفحة وراجع حالة الطلب قبل أي محاولة تانية.'
-            : result.message);
-        }
-        toast(result.message);
-      } catch (e: any) {
-        toast(String(e?.message || 'قبول الطلب ما كملش ومفيش حاجة اتغيرت. جرّب تاني.'));
-      } finally { setBusyOrderId(''); }
-      return;
+  // Per-order, per-line decisions: available / unavailable / alternative.
+  const [choices, setChoices] = useState<Record<string, Record<number, LineChoice>>>({});
+  const [reasonSheet, setReasonSheet] = useState<{ kind: ReasonKind; order: Order } | null>(null);
+
+  const choiceFor = (o: Order, idx: number): LineChoice =>
+    choices[o.id]?.[idx] || {
+      availability: o.lines[idx].availability === 'unavailable' ? 'unavailable' : 'available',
+    };
+  const setChoice = (o: Order, idx: number, choice: LineChoice) =>
+    setChoices((prev) => ({ ...prev, [o.id]: { ...prev[o.id], [idx]: choice } }));
+  const orderChoices = (o: Order): Record<number, LineChoice> =>
+    Object.fromEntries(o.lines.map((_, i) => [i, choiceFor(o, i)]));
+
+  // Cloud-first: the UI flips only after the server/Firestore confirms,
+  // and a failure is shown honestly. Busy state blocks double taps.
+  const run = async (o: Order, fn: () => Promise<{ message: string }>): Promise<boolean> => {
+    if (busyOrderId) return false;
+    setBusyOrderId(o.id);
+    try {
+      const result = await fn();
+      toast(result.message);
+      return true;
+    } catch (e: any) {
+      toast(String(e?.message || 'العملية ما كملتش، مفيش حاجة اتغيرت.'));
+      return false;
+    } finally {
+      setBusyOrderId('');
     }
-    if (status === 'rejected' && (o.status === 'accepted' || o.status === 'preparing')) {
-      setItems(items.map((i) => {
-        const line = o.lines.find((l) => l.itemId === i.id);
-        return line ? { ...i, qty: i.qty + line.qty } : i;
-      }));
-      toast('اترفض الطلب ورجعت العلب للمخزون.');
-    }
-    setOrders(orders.map((x) => (x.id === o.id ? { ...x, status } : x)));
-    const remote = ({preparing:'ready',delivery:'picked_up',delivered:'delivered',rejected:'rejected'} as any)[status];
-    if (remote) updateDoc(doc(db, 'commerceOrders', o.id), { status: remote, updatedAt: Date.now() }).catch(() => toast('اتحدثت الحالة محليًا، ومزامنة Firestore محتاجة مراجعة الصلاحيات.'));
   };
+
+  const accept = async (o: Order) => {
+    if (o.verified === 'pending') return toast('لازم تتحقق من الروشتة والبطاقة وتوافق قبل قبول الطلب.');
+    const picked = orderChoices(o);
+    const error = validateLineChoices(o.lines, picked);
+    if (error) return toast(error);
+    const { decisions } = buildDecisionPayload(o.lines, picked);
+    await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions }));
+  };
+
+  const progress = (o: Order, status: 'preparing' | 'delivery' | 'delivered') =>
+    run(o, () => runOrderAction(o.id, status, pharmacyId || ''));
+
+  const confirmReason = async (reason: string) => {
+    if (!reasonSheet) return;
+    const { kind, order } = reasonSheet;
+    const action = kind === 'reject' ? 'rejected' : kind;
+    const ok = await run(order, () => runOrderAction(order.id, action, pharmacyId || '', { reason }));
+    if (ok) setReasonSheet(null);
+  };
+
   return (
     <section>
       <div className="row between wrap">
         <h2>الطلبات {openState === 'closed' && <span className="pill danger">الاستقبال مقفول — الصيدلية مخفية/مقفولة عند العميل</span>}
           {openState === 'busy' && <span className="pill warn">مشغول — وقت تجهيز أطول باين للعميل</span>}</h2>
-        
+
       </div>
       <div className="kpis">
-        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new').length}</strong><span>طلبات جديدة مستنية</span><small>مفيش حاجة مستنية</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length}</strong><span>طلبات جديدة مستنية</span><small>مفيش حاجة مستنية</small></div>
         <div><i className="kpi-icon"><UnslopIcon name="clipboard" size={20} /></i><strong>{orders.length}</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div>
         <div><i className="kpi-icon"><UnslopIcon name="chart" size={20} /></i><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>إيراد النهاردة</span><small>0 طلب اتسلم</small></div>
         <div><i className="kpi-icon"><UnslopIcon name="calc" size={20} /></i><strong>{orders.some((o) => o.status === 'delivered') ? egp(Math.round(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0) / Math.max(1, orders.filter((o) => o.status === 'delivered').length))) : '—'}</strong><span>متوسط قيمة الطلب</span><small>من تسليمات النهاردة</small></div>
@@ -452,37 +652,101 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
         <h3>حالة التشغيل دلوقتي</h3><p className="muted">دي اللي العميل شايفها قبل ما يطلب، فتوقعاته تبقى صح من الأول.</p>
         <div className="op-options">
           {([['open','مفتوحة','بيستقبل طلبات عادي'],['busy','مشغولة','وقت تجهيز أطول باين للعميل'],['closed','مغلقة مؤقتًا','مخفية/مقفولة عند العميل']] as const).map(([v,l,d]) => (
-            <button key={v} className={openState === v ? 'active' : ''} onClick={() => { setOpenState(v); toast(`حالة التشغيل: ${l}`); }}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
+            <button key={v} className={openState === v ? 'active' : ''} onClick={() => setOpenState(v)}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
           ))}
         </div>
         <p className="muted">وقت التجهيز المعلن: {prep} دقيقة</p>
       </section>
-      <div className="kpis" style={{display:'none'}}>
-      </div>
       {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا، وهيوصلك تنبيه فوري.</p></div>}
       <div className="grid">
-        {orders.map((o) => (
+        {orders.map((o) => {
+          const busy = busyOrderId === o.id;
+          const picked = orderChoices(o);
+          const partial = isPartialDecision(picked);
+          return (
           <article className="card order" key={o.id}>
-            <div className="row between"><strong>{o.id} · {o.customer}</strong><span className="pill">{statusLabel[o.status]}</span></div>
+            <div className="row between"><strong>{o.id} · {o.customer}</strong>
+              <span className={`pill${o.status === 'awaiting_customer' ? ' warn' : o.status === 'returned' || o.status === 'partial_return' ? ' danger' : ''}`}>{statusLabel[o.status]}</span></div>
             <p className="muted">{o.area} · {o.distanceKm} كم · وصول تقديري {eta(o.distanceKm)} · {o.createdAt}
-              {o.status === 'new' && <> · <b>فاضل {o.minutesLeft} دقائق للقبول</b> وبعدها يتحول تلقائيًا وتوصل إنذار للإدارة</>}</p>
-            <ul>{o.lines.map((l) => <li key={l.itemId}>{l.name} × {l.qty} — {egp(l.price * l.qty)}</li>)}</ul>
+              {(o.status === 'new' || o.status === 'seen') && <> · <b>فاضل {o.minutesLeft} دقائق للقبول</b> وبعدها يتحول تلقائيًا وتوصل إنذار للإدارة</>}</p>
+            <ul className="order-lines">
+              {o.lines.map((l, idx) => {
+                const choice = choiceFor(o, idx);
+                return (
+                <li key={`${l.itemId}-${idx}`}>
+                  <div className="row between wrap">
+                    <span>{l.name} × {l.qty} {unitLabelAr(l.unit)}</span>
+                    <span>{egp(l.price * l.qty)}</span>
+                  </div>
+                  {l.availability === 'unavailable' && o.status !== 'new' && o.status !== 'seen' &&
+                    <span className="pill danger">غير متوفر</span>}
+                  {l.alternative && (
+                    <p className="pill warn">بديل مقترح: {l.alternative.name || l.alternative.medId}
+                      {l.alternative.price ? ` بسعر ${egp(l.alternative.price)}` : ''} بدل {l.name}
+                      {o.status === 'awaiting_customer' ? ' — مستني موافقة العميل، ولسه ما اتخصمش من المخزون' : ''}</p>
+                  )}
+                  {canDecideLines(o.status) && (
+                    <>
+                      <div className="line-decisions" role="group" aria-label={`حالة ${l.name}`}>
+                        {([['available', 'متوفر'], ['unavailable', 'غير متوفر'], ['alternative', 'اقتراح بديل']] as const).map(([v, label]) => (
+                          <button key={v} type="button" disabled={busy}
+                            className={choice.availability === v ? 'active' : ''}
+                            onClick={() => setChoice(o, idx, v === 'alternative'
+                              ? { ...choice, availability: 'alternative' }
+                              : { availability: v })}>{label}</button>
+                        ))}
+                      </div>
+                      {choice.availability === 'alternative' && (
+                        <AlternativeSearch line={l} items={items} selected={choice}
+                          onSelect={(c) => setChoice(o, idx, {
+                            availability: 'alternative', alternativeId: c.id,
+                            alternativeName: c.name, alternativePrice: c.price || undefined,
+                          })} />
+                      )}
+                    </>
+                  )}
+                </li>
+                );
+              })}
+            </ul>
             <p><strong>الإجمالي: {egp(total(o))}</strong>{o.discount && <> · كود {o.discount}</>}{o.rating && <> · تقييم العميل {o.rating} / 5</>}</p>
             {o.rx && <p className="pill warn">روشتة + بطاقة: {o.verified === 'approved' ? 'اتحقق والاسم مطابق' : o.verified === 'rejected' ? 'اترفض التحقق' : 'مستني تحقق صاحب الصيدلية من تطابق الاسم'}</p>}
-            {o.alternative && <p className="pill">بديل مقترح: {o.alternative.to} بدل {o.alternative.from} بسعر {egp(o.alternative.price)} — {o.alternative.state === 'waiting' ? 'مستني موافقة العميل الصريحة' : o.alternative.state}</p>}
+            {o.status === 'awaiting_customer' &&
+              <p className="pill warn">مستني موافقة العميل على البديل — البديل مش هيتخصم من المخزون غير بعد موافقته على موقع دوايا.</p>}
+            {(o.status === 'rejected' || o.status === 'cancelled') && o.rejectionReason &&
+              <p className="pill danger">سبب الرفض/الإلغاء: {o.rejectionReason}</p>}
+            {(o.status === 'returned' || o.status === 'partial_return') &&
+              <p className="pill danger">{statusLabel[o.status]}{o.returnReason ? ` — السبب: ${o.returnReason}` : ''}</p>}
             <div className="row wrap">
-              {o.status === 'new' && <><button className="primary" disabled={busyOrderId === o.id} onClick={() => act(o, 'accepted')}>{busyOrderId === o.id ? 'بيتنفذ…' : 'قبول وخصم من المخزون'}</button>
-                <button className="danger-btn" disabled={busyOrderId === o.id} onClick={() => act(o, 'rejected')}>رفض بسبب</button></>}
-              {o.status === 'accepted' && <button className="primary" onClick={() => act(o, 'preparing')}>ابدأ التجهيز</button>}
-              {o.status === 'preparing' && <button className="primary" onClick={() => act(o, 'delivery')}>طلع للتوصيل</button>}
-              {o.status === 'delivery' && <button className="primary" onClick={() => act(o, 'delivered')}>اتسلم</button>}
+              {canDecideLines(o.status) && <>
+                <button className="primary" disabled={busy} onClick={() => accept(o)}>
+                  {busy ? 'بيتنفذ…' : partial ? 'إرسال القرار للعميل' : 'قبول وخصم من المخزون'}</button>
+                <button className="danger-btn" disabled={busy}
+                  onClick={() => setReasonSheet({ kind: 'reject', order: o })}>رفض بسبب</button>
+              </>}
+              {o.status === 'awaiting_customer' &&
+                <button className="danger-btn" disabled={busy}
+                  onClick={() => setReasonSheet({ kind: 'cancel', order: o })}>إلغاء الطلب بسبب</button>}
+              {o.status === 'accepted' && <button className="primary" disabled={busy} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
+              {o.status === 'preparing' && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
+              {o.status === 'delivery' && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
+              {canReturn(o.status) &&
+                <button className="danger-btn" disabled={busy}
+                  onClick={() => setReasonSheet({ kind: 'return', order: o })}>مرتجع / العميل لم يستلم</button>}
               <button onClick={goMessages}>الشات والروشتة</button>
               {o.status === 'delivered' && <button onClick={() => toast('إعادة طلب بضغطة: اتعمل طلب جديد بأسعار وتوفر النهاردة.')}>إعادة طلب بضغطة</button>}
             </div>
             <ol className="timeline"><li>وصل الطلب</li><li>قبول/رفض/بديل</li><li>تجهيز</li><li>توصيل</li><li>تسليم وتقييم</li></ol>
           </article>
-        ))}
+          );
+        })}
       </div>
+      {reasonSheet && (
+        <ReasonSheet kind={reasonSheet.kind} order={reasonSheet.order}
+          busy={busyOrderId === reasonSheet.order.id}
+          onClose={() => setReasonSheet(null)}
+          onConfirm={(reason) => void confirmReason(reason)} />
+      )}
     </section>
   );
 }
@@ -730,7 +994,7 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
       <article className="card">
         <h3>تقرير نهاية اليوم</h3>
         <ul>
-          <li>طلبات جديدة: {orders.filter((o) => o.status === 'new').length}</li>
+          <li>طلبات جديدة: {orders.filter((o) => o.status === 'new' || o.status === 'seen').length}</li>
           <li>قيد التنفيذ: {orders.filter((o) => ['accepted', 'preparing', 'delivery'].includes(o.status)).length}</li>
           <li>أصناف قربت تخلص: {items.filter((i) => i.qty > 0 && i.qty <= i.lowAt).map((i) => i.name).join('، ') || 'مفيش'}</li>
           <li>أصناف خلصانة: {items.filter((i) => i.qty <= 0).map((i) => i.name).join('، ') || 'مفيش'}</li>

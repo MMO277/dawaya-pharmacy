@@ -1,100 +1,144 @@
 /*
- * Client for the trusted order-acceptance endpoint (both apps).
- * Production default: https://dawaya.online (endpoint proven on staging,
- * then production: smoke/E2E/cutover adversarial tests). 
- * VITE_TRUSTED_ACCEPT_BASE_URL overrides the base (staging builds).
- * Acceptance goes ONLY through this client; callers fail closed on any
- * error and never fall back to a direct Firestore write (production rules
- * deny direct acceptance, and a fallback could double-deduct if the
- * Worker actually committed but the response was lost).
+ * Client for the trusted pharmacy order endpoints on main Dawaya.
+ *
+ * Contract:
+ *   POST {base}/api/pharmacy/orders/:id/accept  { mode: 'partial', decisions: [{ medId, availability, alternativeMedId? }] }
+ *   POST {base}/api/pharmacy/orders/:id/cancel  { reason }
+ *   POST {base}/api/pharmacy/orders/:id/return  { reason }
+ *
+ * Base URL: VITE_TRUSTED_ACCEPT_BASE_URL when set (staging), otherwise
+ * https://dawaya.online. There is NO silent direct-Firestore fallback for
+ * accept / reject-restore / return anymore: stock-affecting actions go
+ * through this client only, and callers fail closed on any error here
+ * (a fallback could double-deduct if the server committed but the
+ * response was lost).
  */
-export interface TrustedAcceptResult { ok: boolean; status?: string; already?: boolean; message: string; error?: string }
+export interface TrustedOrderResult { ok: boolean; status?: string; already?: boolean; message: string; error?: string }
 
-export type TrustedAcceptAvailability = 'available' | 'unavailable' | 'alternative';
-export interface TrustedAcceptDecision { availability: TrustedAcceptAvailability; alternativeName?: string }
-export interface TrustedAcceptExpectedItem { medId: string; unit: string; qty: number }
+export type TrustedAvailability = 'available' | 'unavailable' | 'alternative';
+export interface TrustedDecision { medId: string; availability: TrustedAvailability; alternativeMedId?: string }
 
-export function trustedAcceptBaseUrl(): string {
+export const DEFAULT_TRUSTED_BASE_URL = 'https://dawaya.online';
+
+export function trustedBaseUrl(): string {
   // No optional chain on import.meta itself: Vite only inlines
   // import.meta.env.VITE_* at build time, and (import.meta as any)?.env?.X
-  // survives into the bundle unresolved (flag would never turn on).
-  // Verified in the built bundle with the flag set and unset.
+  // survives into the bundle unresolved. Verified in the built bundle.
   const v = (import.meta as any).env?.VITE_TRUSTED_ACCEPT_BASE_URL;
-  return typeof v === 'string' && v.trim() ? v.trim().replace(/\/+$/, '') : 'https://dawaya.online';
+  const fromEnv = typeof v === 'string' ? v.trim().replace(/\/+$/, '') : '';
+  return fromEnv || DEFAULT_TRUSTED_BASE_URL;
 }
 
+/** Back-compat aliases for existing callers. */
+export const trustedAcceptBaseUrl = trustedBaseUrl;
+/** Always on now: the default base is production main Dawaya. */
 export function trustedAcceptEnabled(): boolean {
-  return trustedAcceptBaseUrl().length > 0;
+  return trustedBaseUrl().length > 0;
 }
 
 /**
- * Map caller decisions to exactly what the endpoint accepts — nothing else
- * is sent (the endpoint rejects smuggled fields). Full mode forces every
- * line available, matching both apps' existing full-accept semantics and
- * the endpoint planner. Alternative names ride only on alternative lines.
+ * Strip decisions to exactly what the endpoint accepts — nothing else is
+ * sent (the endpoint rejects smuggled fields). alternativeMedId rides
+ * only on alternative lines.
  */
-export function mapTrustedAcceptDecisions(
-  mode: 'full' | 'partial',
-  decisions?: Array<{ availability?: string; alternativeName?: string }> | null,
-): TrustedAcceptDecision[] | undefined {
-  if (!decisions) return undefined;
+export function mapTrustedDecisions(
+  decisions?: Array<{ medId?: unknown; availability?: string; alternativeMedId?: unknown }> | null,
+): TrustedDecision[] {
+  if (!Array.isArray(decisions)) return [];
   return decisions.map((d) => {
-    if (mode === 'full') return { availability: 'available' as const };
-    const availability: TrustedAcceptAvailability =
+    const availability: TrustedAvailability =
       d?.availability === 'unavailable' || d?.availability === 'alternative' ? d.availability : 'available';
-    const alt = typeof d?.alternativeName === 'string' ? d.alternativeName.trim() : '';
-    return availability === 'alternative' && alt ? { availability, alternativeName: alt } : { availability };
+    const alt = typeof d?.alternativeMedId === 'string' ? d.alternativeMedId.trim() : '';
+    const medId = String(d?.medId || '');
+    return availability === 'alternative' && alt
+      ? { medId, availability, alternativeMedId: alt }
+      : { medId, availability };
   });
 }
 
-/** Snapshot of the lines the pharmacist reviewed, stripped to the 3 fields. */
-export function mapTrustedAcceptExpectedItems(
-  items?: Array<{ medId?: unknown; unit?: unknown; qty?: unknown }> | null,
-): TrustedAcceptExpectedItem[] | undefined {
-  if (!items) return undefined;
-  return items.map((it) => ({
-    medId: String(it?.medId || ''),
-    unit: String(it?.unit || 'box'),
-    qty: Number(it?.qty),
-  }));
-}
+type TrustedAction = 'accept' | 'cancel' | 'return';
 
-export async function acceptOrderViaTrustedWorker(args: {
+const ACTION_FAIL_AR: Record<TrustedAction, string> = {
+  accept: 'قبول الطلب ما كملش، ومفيش حاجة اتغيرت.',
+  cancel: 'إلغاء الطلب ما كملش، ومفيش حاجة اتغيرت.',
+  return: 'تسجيل المرتجع ما كملش، ومفيش حاجة اتغيرت.',
+};
+const ACTION_OK_AR: Record<TrustedAction, string> = {
+  accept: 'تم قبول الطلب.',
+  cancel: 'اتلغى الطلب.',
+  return: 'اتسجل المرتجع ورجع للمخزون.',
+};
+
+async function postTrustedOrderAction(args: {
   orderId: string;
   idToken: string;
-  mode: 'full' | 'partial';
-  decisions?: Array<{ availability: TrustedAcceptAvailability; alternativeName?: string }>;
-  expectedItems?: TrustedAcceptExpectedItem[];
+  action: TrustedAction;
+  body: Record<string, unknown>;
   /** Test seams only; production callers omit both. */
   baseUrl?: string;
   fetchFn?: typeof fetch;
-}): Promise<TrustedAcceptResult> {
-  const base = (args.baseUrl ?? trustedAcceptBaseUrl()).replace(/\/+$/, '');
-  if (!base) return { ok: false, error: 'NOT_CONFIGURED', message: 'خدمة القبول الموثوقة لسه مش مهيأة، فالطلب ما اتقبلش ومفيش حاجة اتغيرت.' };
-  if (!args.idToken) return { ok: false, error: 'NO_ID_TOKEN', message: 'لازم تسجل دخولك الأول عشان تقبل الطلب، ومفيش حاجة اتغيرت.' };
+}): Promise<TrustedOrderResult> {
+  const base = (args.baseUrl ?? trustedBaseUrl()).replace(/\/+$/, '');
+  if (!base) return { ok: false, error: 'NOT_CONFIGURED', message: 'خدمة الطلبات الموثوقة لسه مش مهيأة، ومفيش حاجة اتغيرت.' };
+  if (!args.idToken) return { ok: false, error: 'NO_ID_TOKEN', message: 'لازم تسجل دخولك الأول، ومفيش حاجة اتغيرت.' };
   let resp: Response;
   try {
-    resp = await (args.fetchFn ?? fetch)(`${base}/api/pharmacy/orders/${encodeURIComponent(args.orderId)}/accept`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.idToken}` },
-      body: JSON.stringify({
-        mode: args.mode,
-        decisions: mapTrustedAcceptDecisions(args.mode, args.decisions),
-        expectedItems: mapTrustedAcceptExpectedItems(args.expectedItems),
-      }),
-    });
+    resp = await (args.fetchFn ?? fetch)(
+      `${base}/api/pharmacy/orders/${encodeURIComponent(args.orderId)}/${args.action}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.idToken}` },
+        body: JSON.stringify(args.body),
+      },
+    );
   } catch {
-    return { ok: false, error: 'NETWORK', message: 'مفيش اتصال بخدمة قبول الطلبات، ومفيش حاجة اتغيرت. جرّب تاني.' };
+    return { ok: false, error: 'NETWORK', message: 'مفيش اتصال بخدمة الطلبات، ومفيش حاجة اتغيرت. جرّب تاني.' };
   }
   const data = await resp.json().catch(() => ({}));
   // Fail closed: success needs BOTH an HTTP success and the endpoint's own
-  // ok flag; either one alone is not proof the acceptance committed.
+  // ok flag; either one alone is not proof the action committed.
   const ok = resp.ok && data?.ok === true;
   return {
     ok,
     status: typeof data?.status === 'string' ? data.status : undefined,
     already: Boolean(data?.already),
     error: ok ? undefined : String(data?.error || `HTTP_${resp.status}`),
-    message: String(data?.message || (ok ? 'تم قبول الطلب.' : 'قبول الطلب ما كملش، ومفيش حاجة اتغيرت.')),
+    message: String(data?.message || (ok ? ACTION_OK_AR[args.action] : ACTION_FAIL_AR[args.action])),
   };
+}
+
+export async function acceptOrderViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  decisions: TrustedDecision[];
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult> {
+  return postTrustedOrderAction({
+    ...args,
+    action: 'accept',
+    // mode:'partial' is explicit: per-line decisions govern availability.
+    // (Server also infers partial from decisions alone for old builds.)
+    body: { mode: 'partial', decisions: mapTrustedDecisions(args.decisions) },
+  });
+}
+
+export async function cancelOrderViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  reason: string;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult> {
+  return postTrustedOrderAction({ ...args, action: 'cancel', body: { reason: String(args.reason || '').trim() } });
+}
+
+export async function returnOrderViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  reason: string;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult> {
+  return postTrustedOrderAction({ ...args, action: 'return', body: { reason: String(args.reason || '').trim() } });
 }
