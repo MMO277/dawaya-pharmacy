@@ -4,6 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, type User } from './firebase';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
+import { acceptOrderViaTrustedWorker } from './trustedOrderAcceptClient';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -22,7 +23,7 @@ interface Item {
   id: string; name: string; ingredient: string; price: number; qty: number;
   barcode: string; rxOnly: boolean; lowAt: number;
 }
-interface OrderLine { itemId: string; name: string; qty: number; price: number }
+interface OrderLine { itemId: string; name: string; qty: number; price: number; unit?: string }
 interface Order {
   id: string; customer: string; phone: string; area: string; distanceKm: number;
   lines: OrderLine[]; status: OrderStatus; createdAt: string; minutesLeft: number;
@@ -161,7 +162,7 @@ export default function App() {
     if (!user || (role !== 'pharmacy' && role !== 'owner')) return;
     const mapStatus = (st: string): OrderStatus => ({pending:'new',awaiting_customer:'new',ready:'preparing',partial_ready:'preparing',picked_up:'delivery',delivered:'delivered',rejected:'rejected',customer_declined:'rejected',cancelled:'rejected',returned:'rejected',partial_return:'delivery'} as any)[st] || 'new';
     const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '', area: d.pharmacyName || '', distanceKm: 0,
-      lines: (d.items || []).map((l: any) => ({ itemId: l.medId || l.medName, name: l.medName || '', qty: Number(l.qty || 0), price: Number(l.unitPrice || 0) })),
+      lines: (d.items || []).map((l: any) => ({ itemId: l.medId || l.medName, name: l.medName || '', qty: Number(l.qty || 0), price: Number(l.unitPrice || 0), unit: l.unit || 'box' })),
       status: mapStatus(String(d.status || 'pending')), createdAt: d.time || '', minutesLeft: 4, rating: d.rating?.stars });
     const onErr = (e: any) => setSyncError('تعذر مزامنة الطلبات من Firestore: ' + String(e?.code || e?.message || e));
     const ordersQ = role === 'owner' ? collection(db, 'commerceOrders') : query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId));
@@ -390,15 +391,38 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
   openState: string; setOpenState: (s: 'open'|'busy'|'closed') => void; prep: number; toast: (m: string) => void; goMessages: () => void;
 }) {
   const total = (o: Order) => o.lines.reduce((a, l) => a + l.price * l.qty, 0);
-  const act = (o: Order, status: OrderStatus) => {
+  const [busyOrderId, setBusyOrderId] = useState('');
+  const act = async (o: Order, status: OrderStatus) => {
+    if (busyOrderId) return;
     if (status === 'accepted') {
       if (o.verified === 'pending') return toast('لازم تتحقق من الروشتة والبطاقة وتوافق قبل قبول الطلب.');
       if (o.alternative?.state === 'waiting') return toast('البديل مستني موافقة العميل الصريحة، ما ينفعش تقبل قبل رده.');
-      setItems(items.map((i) => {
-        const line = o.lines.find((l) => l.itemId === i.id);
-        return line ? { ...i, qty: Math.max(0, i.qty - line.qty) } : i;
-      }));
-      toast(`اتقبل ${o.id} واتخصمت العلب من المخزون فورًا، والخصم يتبعت لسيستم الصيدلية بالمزامنة.`);
+      // Trusted acceptance ONLY: the production endpoint reprices, deducts
+      // stock exactly once and commits atomically. No direct Firestore
+      // write and no fallback on error (rules deny direct acceptance);
+      // listeners bring the confirmed state back.
+      setBusyOrderId(o.id);
+      try {
+        const user = auth?.currentUser;
+        if (!user) throw new Error('لازم تسجل دخولك الأول عشان تقبل الطلب، فالطلب ما اتقبلش ومفيش حاجة اتخصمت.');
+        let idToken: string;
+        try { idToken = await user.getIdToken(); }
+        catch { throw new Error('تعذر تجهيز جلسة تسجيل الدخول لقبول الطلب، فالطلب ما اتقبلش ومفيش حاجة اتخصمت. جرّب تاني.'); }
+        const result = await acceptOrderViaTrustedWorker({
+          orderId: o.id, idToken, mode: 'full',
+          decisions: o.lines.map(() => ({ availability: 'available' as const })),
+          expectedItems: o.lines.map((l) => ({ medId: l.itemId, unit: l.unit || 'box', qty: l.qty })),
+        });
+        if (!result.ok || !result.status) {
+          throw new Error(result.ok
+            ? 'خدمة قبول الطلبات ردت من غير حالة واضحة، فمش هنأكد القبول من هنا. حدّث الصفحة وراجع حالة الطلب قبل أي محاولة تانية.'
+            : result.message);
+        }
+        toast(result.message);
+      } catch (e: any) {
+        toast(String(e?.message || 'قبول الطلب ما كملش ومفيش حاجة اتغيرت. جرّب تاني.'));
+      } finally { setBusyOrderId(''); }
+      return;
     }
     if (status === 'rejected' && (o.status === 'accepted' || o.status === 'preparing')) {
       setItems(items.map((i) => {
@@ -408,14 +432,8 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
       toast('اترفض الطلب ورجعت العلب للمخزون.');
     }
     setOrders(orders.map((x) => (x.id === o.id ? { ...x, status } : x)));
-    const remote = ({accepted:'ready',preparing:'ready',delivery:'picked_up',delivered:'delivered',rejected:'rejected'} as any)[status];
+    const remote = ({preparing:'ready',delivery:'picked_up',delivered:'delivered',rejected:'rejected'} as any)[status];
     if (remote) updateDoc(doc(db, 'commerceOrders', o.id), { status: remote, updatedAt: Date.now() }).catch(() => toast('اتحدثت الحالة محليًا، ومزامنة Firestore محتاجة مراجعة الصلاحيات.'));
-    if (pharmacyId && (status === 'accepted' || status === 'rejected')) {
-      const inventories: any = {}; items.forEach((i) => { const line = o.lines.find((l) => l.itemId === i.id);
-        const qty = line ? Math.max(0, i.qty + (status === 'accepted' ? -line.qty : line.qty)) : i.qty;
-        inventories[i.id] = { medName: i.name, warehouseBoxes: qty, shelfUnits: qty, outOfStock: qty <= 0, boxPrice: i.price, barcode: i.barcode, rxOnly: i.rxOnly, minShelfBoxes: i.lowAt }; });
-      setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId), { pharmacyId, inventories, updatedAt: Date.now() }, { merge: true }).catch(() => {});
-    }
   };
   return (
     <section>
@@ -453,8 +471,8 @@ function Orders({ orders, setOrders, items, setItems, openState, setOpenState, p
             {o.rx && <p className="pill warn">روشتة + بطاقة: {o.verified === 'approved' ? 'اتحقق والاسم مطابق' : o.verified === 'rejected' ? 'اترفض التحقق' : 'مستني تحقق صاحب الصيدلية من تطابق الاسم'}</p>}
             {o.alternative && <p className="pill">بديل مقترح: {o.alternative.to} بدل {o.alternative.from} بسعر {egp(o.alternative.price)} — {o.alternative.state === 'waiting' ? 'مستني موافقة العميل الصريحة' : o.alternative.state}</p>}
             <div className="row wrap">
-              {o.status === 'new' && <><button className="primary" onClick={() => act(o, 'accepted')}>قبول وخصم من المخزون</button>
-                <button className="danger-btn" onClick={() => act(o, 'rejected')}>رفض بسبب</button></>}
+              {o.status === 'new' && <><button className="primary" disabled={busyOrderId === o.id} onClick={() => act(o, 'accepted')}>{busyOrderId === o.id ? 'بيتنفذ…' : 'قبول وخصم من المخزون'}</button>
+                <button className="danger-btn" disabled={busyOrderId === o.id} onClick={() => act(o, 'rejected')}>رفض بسبب</button></>}
               {o.status === 'accepted' && <button className="primary" onClick={() => act(o, 'preparing')}>ابدأ التجهيز</button>}
               {o.status === 'preparing' && <button className="primary" onClick={() => act(o, 'delivery')}>طلع للتوصيل</button>}
               {o.status === 'delivery' && <button className="primary" onClick={() => act(o, 'delivered')}>اتسلم</button>}
