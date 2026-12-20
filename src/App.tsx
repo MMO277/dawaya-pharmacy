@@ -14,6 +14,7 @@ import { unitRulesMirrorPatch } from './unitRules.ts';
 import { resolveStaffRole, ADMIN_ROLES, PHARMACY_ROLES } from './roleResolution';
 import { buildOperatingStatusPatch, shouldApplyRemoteOperatingStatus, type OperatingStatus } from './pharmacyRegistry';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
+import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, shouldFallbackToRedirect } from './authErrors';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -80,14 +81,6 @@ function save(key: string, value: unknown) { try { localStorage.setItem(key, JSO
 const egp = (n: number) => `${n.toLocaleString('ar-EG')} ج.م`;
 const eta = (km: number) => `${Math.round(15 + km * 6)}–${Math.round(25 + km * 7)} دقيقة`;
 
-function authErrMsg(e: any): string {
-  const code = String(e?.code || '');
-  if (code.includes('unauthorized-domain')) return 'الدومين ده لسه مش مضاف في Firebase: Authentication ← Settings ← Authorized domains ← أضف dawaya-pharmacy.pages.dev';
-  if (code.includes('popup-closed') || code.includes('cancelled')) return 'اتقفلت نافذة تسجيل Google قبل ما تكمل.';
-  if (code.includes('popup-blocked')) return 'المتصفح منع النافذة المنبثقة، هنحوّلك لصفحة Google.';
-  return 'حصلت مشكلة في تسجيل Google، جرّب تاني.' + (code || e?.message ? ` (${code || e.message})` : '');
-}
-
 // Sign out of BOTH layers: web Firebase session and native Google/Firebase
 // session. Signing out of web only left a stale native session, so the next
 // sign-in failed with a generic error.
@@ -122,7 +115,12 @@ export default function App() {
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
   useEffect(() => {
-    getRedirectResult(auth).catch((e: any) => setAuthError(authErrMsg(e)));
+    // Only consume a redirect result when this tab actually started a
+    // redirect sign-in. Running it on every load showed its rejection
+    // (stale state / domain config) as an error banner to every visitor.
+    if (consumeGoogleRedirectPending()) {
+      getRedirectResult(auth).catch((e: any) => setAuthError(authErrMsg(e)));
+    }
     // Restore from native Google session if web persistence was lost in WebView.
     if (Capacitor.isNativePlatform()) {
       FirebaseAuthentication.getCurrentUser().then(async (cur: any) => {
@@ -268,7 +266,7 @@ export default function App() {
 
   if (authLoading) return <main className="splash"><img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" /><h1>دوايا <span>صيدليات</span></h1><p>بنجهز دوايا صيدليات</p><div className="splash-progress"><i /></div></main>;
   if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} />;
-  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOutEverywhere(); setRole('guest'); }} toast={toast} notice={notice} />;
+  if (role === 'applicant') return <JoinFlow user={user} onBack={async () => { await signOutEverywhere(); setAuthError(''); setRole('guest'); }} toast={toast} notice={notice} />;
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new' || o.status === 'seen').length },
@@ -297,7 +295,7 @@ export default function App() {
               <em>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length + unread + lowItems.length}</em>}
           </button>
           {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : <><UnslopIcon name="lock" size={15} /> إدارة دوايا</>}</button>}
-          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={async () => { await signOutEverywhere(); setRole('guest'); }}>خروج</button>
+          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={async () => { await signOutEverywhere(); setAuthError(''); setRole('guest'); }}>خروج</button>
         </div>
       </header>
 
@@ -379,9 +377,13 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
       }
     }
     catch (e: any) {
-      const code = String(e?.code || '');
-      if (code.includes('popup-blocked') || code.includes('popup-closed') || code.includes('cancelled')) {
-        try { await signInWithRedirect(auth, googleProvider); return; } catch (e2: any) { setAuthError(authErrMsg(e2)); }
+      // Blocked popup -> full-page redirect fallback (flagged so only the
+      // return load consumes the result). A popup the user closed or
+      // cancelled themselves is respected, not overridden by a redirect.
+      if (shouldFallbackToRedirect(e)) {
+        markGoogleRedirectPending();
+        try { await signInWithRedirect(auth, googleProvider); return; }
+        catch (e2: any) { consumeGoogleRedirectPending(); setAuthError(authErrMsg(e2)); }
       } else setAuthError(authErrMsg(e));
     } finally { setBusy(false); }
   };

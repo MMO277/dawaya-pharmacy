@@ -74,5 +74,9 @@ npm run cap:add-android   # يحتاج Android Studio / Java SDK
 npm run cap:sync
 npm run cap:android
 ```
-نسخة Android القابلة للتنزيل بتتبني وتتوقع بمفتاح صاحب المنصة على جهاز
-عليه Android Studio.
+نسخة Android القابلة للتنزيل بتتبني على GitHub Actions
+(`.github/workflows/build-apk.yml`) وتتنشر في `apk-latest`. التوقيع
+النهائي بمفتاح Release خاص بصاحب المنصة محفوظ في GitHub Secrets بس
+ومش موجود في الريبو؛ لحد ما الـ Secrets تتحط، البناء بيكمل مؤقتًا
+بمفتاح Debug مع تحذير واضح. الخطوات الكاملة وإعادة التثبيت مرة واحدة
+عند الانتقال: `ANDROID_RELEASE_SIGNING.md`.

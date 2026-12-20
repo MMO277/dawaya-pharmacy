@@ -3,4 +3,10 @@ dist
 android
 .env
 .env.*
+# Signing material must never be committed (see ANDROID_RELEASE_SIGNING.md).
+# resources/debug.keystore is the one tracked exception until the release
+# keystore secrets are set and the first release build is verified.
 *.keystore
+*.jks
+key.properties
+keystore-base64.txt

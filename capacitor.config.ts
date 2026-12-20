@@ -13,20 +13,27 @@ const config: CapacitorConfig = {
     // Native plugins (Google sign-in, notifications) remain available via Capacitor bridge.
     url: 'https://dawaya-pharmacy.pages.dev',
     androidScheme: 'https',
-    cleartext: true,
+    // HTTPS only: the remote bundle and every backend (Firebase, trusted
+    // orders on dawaya.online) are HTTPS, so cleartext HTTP is never needed.
+    cleartext: false,
+    // Exact hosts only. Wildcards like *.pages.dev / *.google.com would let
+    // any site on those domains load inside the WebView with the native
+    // Capacitor bridge exposed. API/font subresources (googleapis/gstatic)
+    // are not top-level navigation and do not belong here.
     allowNavigation: [
       'dawaya-pharmacy.pages.dev',
-      '*.pages.dev',
       'dawaya.online',
       'www.dawaya.online',
-      '*.firebaseapp.com',
-      '*.google.com',
-      '*.googleapis.com',
-      '*.gstatic.com',
+      // Firebase Auth handler for this project + Google sign-in page
+      // (web popup/redirect fallback; native sign-in does not navigate).
+      'dawaya-343f8.firebaseapp.com',
+      'accounts.google.com',
     ],
   },
   android: {
-    allowMixedContent: true,
+    // No HTTP subresources inside the HTTPS app.
+    allowMixedContent: false,
+    webContentsDebuggingEnabled: false,
   },
   plugins: {
     FirebaseAuthentication: {
