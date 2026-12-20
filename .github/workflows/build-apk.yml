@@ -3,6 +3,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify only; do not publish to apk-latest"
+        type: boolean
+        default: false
+      ephemeral_release_test:
+        description: "Release-signing dry run with a throwaway key generated on the runner and discarded; never publishes"
+        type: boolean
+        default: false
 # contents: write is only for publishing the APK to the apk-latest release.
 permissions:
   contents: write
@@ -32,8 +41,12 @@ jobs:
         id: signing
         env:
           HAS_RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          EPHEMERAL_RELEASE_TEST: ${{ inputs.ephemeral_release_test }}
         run: |
-          if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
+          if [ "$EPHEMERAL_RELEASE_TEST" = "true" ]; then
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "::warning::Ephemeral release-signing dry run: throwaway key, APK will NOT be published."
+          elif [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Release signing secret found: building a release-signed APK."
           else
@@ -84,15 +97,36 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EPHEMERAL_RELEASE_TEST: ${{ inputs.ephemeral_release_test }}
         run: |
           set -e
-          # Fail closed on partial secrets: never silently debug-sign.
-          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [ -z "${!v}" ]; then echo "::error::$v secret is missing. Set all four release signing secrets (ANDROID_RELEASE_SIGNING.md)."; exit 1; fi
-          done
           umask 077
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+          if [ "$EPHEMERAL_RELEASE_TEST" = "true" ]; then
+            # Dry run only: throwaway key that dies with this runner.
+            ANDROID_KEY_ALIAS="ephemeral-test"
+            ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            ANDROID_KEY_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$ANDROID_KEYSTORE_PASSWORD"
+            echo "::add-mask::$ANDROID_KEY_PASSWORD"
+            keytool -genkeypair -keystore android/app/release.keystore -storetype PKCS12 \
+              -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 365 \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+              -dname "CN=Dawaya Ephemeral Test, O=Dawaya, C=EG" >/dev/null 2>&1
+          else
+            # Fail closed on partial secrets: never silently debug-sign.
+            for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              if [ -z "${!v}" ]; then echo "::error::$v secret is missing. Set all four release signing secrets (ANDROID_RELEASE_SIGNING.md)."; exit 1; fi
+            done
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+          fi
           chmod 600 android/app/release.keystore
+          # Hand passwords to the build step via the runner-local env file
+          # (masked in logs; never written into the repo or build.gradle).
+          {
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
           # Passwords are read by Gradle from the environment at build time;
           # they are never written into build.gradle or any other file.
           python3 - <<'PY'
@@ -155,9 +189,6 @@ jobs:
         working-directory: android
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -e
           if [ "$SIGNING_MODE" = "release" ]; then
@@ -172,17 +203,46 @@ jobs:
           set -e
           APK="android/app/build/outputs/apk/${SIGNING_MODE}/app-${SIGNING_MODE}.apk"
           test -f "$APK"
-          APKSIGNER="$(command -v apksigner || ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK" | grep -E 'Signer #1 certificate (DN|SHA-256 digest|SHA-1 digest)'
+          APKSIGNER="$(command -v apksigner || true)"
+          if [ -z "$APKSIGNER" ]; then
+            for root in "$ANDROID_HOME" "$ANDROID_SDK_ROOT" /usr/local/lib/android/sdk; do
+              [ -n "$root" ] || continue
+              APKSIGNER="$(ls "$root"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+              [ -n "$APKSIGNER" ] && break
+            done
+          fi
+          if [ -z "$APKSIGNER" ]; then
+            if [ "$SIGNING_MODE" = "release" ]; then
+              echo "::error::apksigner not found; cannot verify release signature. Failing closed."
+              exit 1
+            fi
+            echo "::warning::apksigner not found on runner; debug APK certificate not printed."
+            exit 0
+          fi
+          "$APKSIGNER" verify --print-certs "$APK" > /tmp/apksigner-certs.txt
+          grep -iE 'certificate (DN|SHA-256 digest|SHA-1 digest)' /tmp/apksigner-certs.txt || cat /tmp/apksigner-certs.txt
+          if [ "$SIGNING_MODE" = "release" ]; then
+            # The committed debug key must never sign a release build.
+            DEBUG_SHA256="8b0a296e5b5d1795f046eb31ad192696fcc3f2f01579dc86c6cb57287a60fd50"
+            if grep -qi "$DEBUG_SHA256" /tmp/apksigner-certs.txt; then
+              echo "::error::Release APK is signed with the committed DEBUG key. Refusing."
+              exit 1
+            fi
+            if grep -qi 'CN=Android Debug' /tmp/apksigner-certs.txt; then
+              echo "::error::Release APK signer is CN=Android Debug. Refusing."
+              exit 1
+            fi
+            echo "Release signature verified: signer is not the debug key."
           else
-            echo "::warning::apksigner not found on runner; Gradle signed the APK but the certificate was not printed."
+            echo "::warning::Debug-signed APK (temporary fallback until release secrets are set)."
           fi
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.dry_run && !inputs.ephemeral_release_test }}
         with:
           name: dawaya-pharmacy-${{ steps.signing.outputs.mode }}-apk
           path: android/app/build/outputs/apk/${{ steps.signing.outputs.mode }}/app-${{ steps.signing.outputs.mode }}.apk
       - name: Publish APK to latest release
+        if: ${{ !inputs.dry_run && !inputs.ephemeral_release_test }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
