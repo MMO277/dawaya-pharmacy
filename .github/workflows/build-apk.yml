@@ -3,8 +3,22 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+# contents: write is only for publishing the APK to the apk-latest release.
 permissions:
   contents: write
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+# APK signing (see ANDROID_RELEASE_SIGNING.md):
+#   Release-signed when these GitHub Actions secrets are set (placeholders
+#   only here — real values live in repo Settings > Secrets and variables
+#   > Actions, never in git):
+#     ANDROID_KEYSTORE_BASE64    base64 of the release .jks/.keystore file
+#     ANDROID_KEYSTORE_PASSWORD  keystore password
+#     ANDROID_KEY_ALIAS          key alias inside the keystore
+#     ANDROID_KEY_PASSWORD       key password
+#   Until those secrets exist the workflow falls back to the temporary
+#   debug-signed APK so the build keeps working, and warns loudly.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,6 +28,18 @@ jobs:
         with: { node-version: 24, cache: npm }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
+      - name: Determine APK signing mode
+        id: signing
+        env:
+          HAS_RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Release signing secret found: building a release-signed APK."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Falling back to the TEMPORARY debug-signed APK. Set the release signing secrets per ANDROID_RELEASE_SIGNING.md."
+          fi
       - run: npm ci
       - run: npm run build
       - run: npx cap add android
@@ -31,12 +57,78 @@ jobs:
           rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
           sed -i 's/#FFFFFF/#D2D1A3/' android/app/src/main/res/values/ic_launcher_background.xml
           grep -q '@mipmap/ic_launcher_foreground' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
-      - name: Apply Firebase Android config and stable debug signing
+      - name: Apply Firebase Android config and monotonic version
         run: |
           set -e
           cp resources/google-services.json android/app/google-services.json
-          cp resources/debug.keystore android/app/debug.keystore
+          grep -q 'online.dawaya.pharmacy' android/app/google-services.json
+          grep -q 'a65de674049f4f31c9efab' android/app/google-services.json
+          # versionCode must increase for every published APK or Android
+          # refuses the update. CI run number is monotonic per workflow.
+          VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="$(node -p "require('./package.json').version").${GITHUB_RUN_NUMBER}"
+          echo "versionCode=$VERSION_CODE versionName=$VERSION_NAME"
+          VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" python3 - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path('android/app/build.gradle')
+          s = p.read_text()
+          s, n1 = re.subn(r'versionCode\s+\d+', 'versionCode ' + os.environ['VERSION_CODE'], s, count=1)
+          s, n2 = re.subn(r'versionName\s+"[^"]*"', 'versionName "' + os.environ['VERSION_NAME'] + '"', s, count=1)
+          assert n1 == 1 and n2 == 1, 'versionCode/versionName not found in build.gradle'
+          p.write_text(s)
+          PY
+      - name: Configure release signing from GitHub secrets
+        if: steps.signing.outputs.mode == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          # Fail closed on partial secrets: never silently debug-sign.
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::$v secret is missing. Set all four release signing secrets (ANDROID_RELEASE_SIGNING.md)."; exit 1; fi
+          done
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+          chmod 600 android/app/release.keystore
+          # Passwords are read by Gradle from the environment at build time;
+          # they are never written into build.gradle or any other file.
           python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('android/app/build.gradle')
+          s = p.read_text()
+          signing = """
+              signingConfigs {
+                  release {
+                      storeFile file('release.keystore')
+                      storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                      keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                      keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+                  }
+              }
+          """
+          assert 'signingConfigs' not in s, 'signingConfigs already present'
+          assert '    buildTypes {' in s, 'buildTypes block not found'
+          s = s.replace('    buildTypes {', signing + '    buildTypes {', 1)
+          s, n = re.subn(r'(buildTypes \{\s*\n\s*release \{)',
+                         r'\1\n            signingConfig signingConfigs.release', s, count=1)
+          assert n == 1, 'release buildType not found'
+          p.write_text(s)
+          PY
+          echo "Release signing certificate (register SHA-1/SHA-256 in Firebase):"
+          keytool -list -v -keystore android/app/release.keystore \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
+            | grep -E 'SHA1:|SHA256:'
+      - name: Configure temporary debug signing (fallback only)
+        if: steps.signing.outputs.mode == 'debug'
+        run: |
+          set -e
+          echo "::warning::Debug-signed APK: anyone with this repo can sign with the committed debug key. This fallback exists only until the release keystore secrets are set."
+          if [ -f resources/debug.keystore ]; then
+            cp resources/debug.keystore android/app/debug.keystore
+            python3 - <<'PY'
           import pathlib
           p = pathlib.Path('android/app/build.gradle')
           s = p.read_text()
@@ -55,19 +147,44 @@ jobs:
               s = s.replace('    buildTypes {', signing + '    buildTypes {', 1)
           p.write_text(s)
           PY
-          grep -q 'online.dawaya.pharmacy' android/app/google-services.json
-          grep -q 'a65de674049f4f31c9efab' android/app/google-services.json
-          keytool -list -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA256:'
-      - name: Build debug APK
+            keytool -list -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA256:'
+          else
+            echo "::warning::resources/debug.keystore is gone and no release secrets are set: using the runner's ephemeral debug key. Installed apps will not update in place."
+          fi
+      - name: Build APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ "$SIGNING_MODE" = "release" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
+      - name: Verify APK signature
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          set -e
+          APK="android/app/build/outputs/apk/${SIGNING_MODE}/app-${SIGNING_MODE}.apk"
+          test -f "$APK"
+          APKSIGNER="$(command -v apksigner || ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK" | grep -E 'Signer #1 certificate (DN|SHA-256 digest|SHA-1 digest)'
+          else
+            echo "::warning::apksigner not found on runner; Gradle signed the APK but the certificate was not printed."
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: dawaya-pharmacy-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: dawaya-pharmacy-${{ steps.signing.outputs.mode }}-apk
+          path: android/app/build/outputs/apk/${{ steps.signing.outputs.mode }}/app-${{ steps.signing.outputs.mode }}.apk
       - name: Publish APK to latest release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
-          name: Dawaya Pharmacies APK (debug)
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Dawaya Pharmacies APK (${{ steps.signing.outputs.mode }})
+          files: android/app/build/outputs/apk/${{ steps.signing.outputs.mode }}/app-${{ steps.signing.outputs.mode }}.apk
