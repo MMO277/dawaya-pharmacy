@@ -105,7 +105,8 @@ jobs:
             # Dry run only: throwaway key that dies with this runner.
             ANDROID_KEY_ALIAS="ephemeral-test"
             ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
-            ANDROID_KEY_PASSWORD="$(openssl rand -hex 24)"
+            # PKCS12: key password must equal the store password.
+            ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
             echo "::add-mask::$ANDROID_KEYSTORE_PASSWORD"
             echo "::add-mask::$ANDROID_KEY_PASSWORD"
             keytool -genkeypair -keystore android/app/release.keystore -storetype PKCS12 \
