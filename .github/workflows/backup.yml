@@ -1,0 +1,41 @@
+name: Backup (public config)
+on:
+  schedule:
+    - cron: "23 2 * * 0"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    name: backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pack allowlisted public config, rules and docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          paths=(firestore.rules storage.rules firebase.json .firebaserc wrangler.toml wrangler.json wrangler.jsonc capacitor.config.ts package.json package-lock.json .nvmrc .github docs public/_headers public/_redirects public/_routes.json _headers _redirects _routes.json README.md LINKING_API.md ANDROID_RELEASE_SIGNING.md FIREBASE_ANDROID_SETUP.md)
+          existing=()
+          for p in "${paths[@]}"; do [ -e "$p" ] && existing+=("$p"); done
+          printf '%s
+' "${existing[@]}"
+          tar -czf backup/config-docs-rules.tar.gz "${existing[@]}"
+          if tar -tzf backup/config-docs-rules.tar.gz | grep -E '(^|/)(\.env[^/]*|[^/]*\.(pem|key|p12|keystore|jks)|[^/]*service-account[^/]*\.json|google-services\.json)$'; then echo "::error::Secret-shaped file in backup allowlist"; exit 1; fi
+          { echo "repo: $GITHUB_REPOSITORY"; echo "sha: $GITHUB_SHA"; echo "date-utc: $(date -u +%FT%TZ)"; git log -1 --format='head: %H %cI %s'; echo "source: repository copy only - live Firebase/Cloudflare config may differ"; } > backup/MANIFEST.txt
+          (cd backup && sha256sum config-docs-rules.tar.gz MANIFEST.txt > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backup-${{ github.run_id }}
+          path: backup/
+          retention-days: 90
+          if-no-files-found: error
+          compression-level: 9
