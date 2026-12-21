@@ -55,3 +55,26 @@ test('APK workflow signs release from secrets, never a committed key', () => {
   assert.ok(workflow.includes("System.getenv('ANDROID_KEYSTORE_PASSWORD')"));
   assert.ok(!/storePassword\s+'(?!android')/.test(workflow), 'no literal release password');
 });
+
+test('No SPA soft-404: unknown routes get a real 404, app is noindex', () => {
+  // A /* -> /index.html 200 fallback made /bogus, /robots.txt and
+  // /manifest.webmanifest all return the login shell with HTTP 200.
+  // The app has no URL routing (single state page, Capacitor loads /),
+  // so no fallback is needed: Cloudflare Pages serves 404.html with a
+  // real 404 status for unknown paths.
+  assert.throws(() => read('public/_redirects'), /ENOENT/);
+  const notFound = read('public/404.html');
+  assert.match(notFound, /noindex/);
+  assert.match(notFound, /href="\/"/);
+  assert.match(read('public/robots.txt'), /Disallow: \//);
+  const index = read('index.html');
+  assert.match(index, /name="robots" content="noindex, nofollow"/);
+  assert.match(index, /rel="manifest"/);
+  const manifest = JSON.parse(read('public/manifest.webmanifest'));
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.lang, 'ar');
+  // Cache rules must not contradict: shell revalidates, assets immutable.
+  const headers = read('public/_headers');
+  assert.ok(!headers.startsWith('/*\n  Cache-Control'), 'no global cache rule');
+  assert.match(headers, /\/index\.html\n {2}Cache-Control: no-cache/);
+});
