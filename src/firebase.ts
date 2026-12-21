@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { initializeAuth, getAuth, browserLocalPersistence, indexedDBLocalPersistence, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, type User, type Auth } from 'firebase/auth';
-import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, connectFirestoreEmulator } from 'firebase/firestore';
+import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, connectFirestoreEmulator, limit, orderBy } from 'firebase/firestore';
 
 // Same Firebase project as main Dawaya (dawaya-343f8, Spark free plan).
 // Public web client config copied from main Dawaya firebase.ts.
@@ -49,7 +49,7 @@ try {
 export const auth = authInstance;
 export const db = getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
-export { signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath };
+export { signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, limit, orderBy };
 export type { User };
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 // Local emulator wiring: OFF by default (VITE_USE_FIREBASE_EMULATORS=true).
