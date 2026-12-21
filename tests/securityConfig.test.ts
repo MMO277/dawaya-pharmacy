@@ -32,8 +32,14 @@ test('Cloudflare _headers carries the security headers', () => {
     'Referrer-Policy: strict-origin-when-cross-origin',
     'Permissions-Policy:',
     'Strict-Transport-Security:',
-    "Content-Security-Policy: object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    "Content-Security-Policy: default-src 'self'; script-src 'self' https://apis.google.com",
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     'Content-Security-Policy-Report-Only:',
+    // Tightened connect-src is report-only: the linking screen tests a
+    // pharmacy-entered API/webhook URL (arbitrary https origin by design),
+    // so enforcing it would break linking. Violations report to main Dawaya.
+    'connect-src \'self\' https://dawaya.online https://firestore.googleapis.com wss://firestore.googleapis.com',
+    'report-uri https://dawaya.online/api/csp-report',
     'Cache-Control: public, max-age=31536000, immutable',
   ]) {
     assert.ok(headers.includes(header), header);

@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
-import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, type User } from './firebase';
+import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, collection, query, where, onSnapshot, setDoc, limit, orderBy, type User } from './firebase';
+import {
+  ACTIVE_REMOTE_ORDER_STATUSES, ACTIVE_RX_STATUSES,
+  ORDER_ACTIVE_LISTENER_LIMIT, ORDER_RECENT_LISTENER_LIMIT,
+  RX_ACTIVE_LISTENER_LIMIT, RX_RECENT_LISTENER_LIMIT,
+  isMissingIndexError, listenerWindowCutoff, unionListenerDocs,
+} from './listenerBounds';
 import { runOrderAction } from './orderActions';
 import {
   ORDER_STATUS_LABEL, REASON_PRESETS, buildDecisionPayload, canDecideLines, canReject, canReturn,
@@ -23,7 +29,10 @@ import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, sh
  * commerceConfig/global مش مصدر صلاحيات لأنه مقروء لأي مستخدم مسجل.
  * الطلبات/الروشتات/المخزون مربوطة Firestore بنفس مجموعات دوايا الأساسي:
  * commerceOrders, commerceRxThreads, commercePharmacyPrivate/{pharmacyId}.inventories
- * العزل: الصيدلية تقرأ pharmacyId بتاعها بس، وصاحب المنصة يقرأ الكل (قواعد Firestore هي الحماية).
+ * العزل: الصيدلية تقرأ pharmacyId بتاعها بس. صاحب المنصة مالوش listener على
+ * كل الطلبات/الروشتات: مستند الطلب فيه الشات الخاص والروشتة فيها الرسائل
+ * وصورة الروشتة، والقواعد بتمنع الأدمن من قراءتهم، فالتطبيق ما بيطلبهمش أصلًا.
+ * الليسنرز محدودة: النشط كله + نافذة آخر ١٨٠ يوم، بسقوف عددية (listenerBounds).
  */
 
 type Role = 'guest' | 'applicant' | 'pharmacy' | 'owner';
@@ -97,8 +106,10 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [tab, setTab] = useState<Tab>('orders');
   const [items, setItems] = useState<Item[]>(() => load('dp-items-v3', seedItems));
-  const [orders, setOrders] = useState<Order[]>(() => load('dp-orders-v3', seedOrders));
-  const [threads, setThreads] = useState<Thread[]>(() => load('dp-threads-v3', seedThreads));
+  // Orders/Rx threads are private conversations: never resurrect them from
+  // (or write them to) localStorage. The bounded listeners repopulate them.
+  const [orders, setOrders] = useState<Order[]>(seedOrders);
+  const [threads, setThreads] = useState<Thread[]>(seedThreads);
   const [discounts, setDiscounts] = useState<Discount[]>(() => load('dp-discounts-v3', seedDiscounts));
   const [joins, setJoins] = useState<JoinReq[]>(() => load('dp-joins-v3', seedJoins));
   const [openState, setOpenState] = useState<OperatingStatus>(() => load('dp-open', 'open'));
@@ -180,11 +191,69 @@ export default function App() {
       status: mapRemoteOrderStatus(String(d.status || 'pending')), createdAt: d.time || '', minutesLeft: 4, rating: d.rating?.stars,
       rejectionReason: d.rejectionReason || d.cancelReason || '', returnReason: d.returnReason || '', deducted: d.deducted === true });
     const onErr = (e: any) => setSyncError('تعذر مزامنة الطلبات من Firestore: ' + String(e?.code || e?.message || e));
-    const ordersQ = role === 'owner' ? collection(db, 'commerceOrders') : query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId));
-    const unsubOrders = pharmacyId || role === 'owner' ? onSnapshot(ordersQ, (snap) => setOrders(snap.docs.map((x) => mapOrder({ id: x.id, ...x.data() }))), onErr) : () => {};
-    const rxQ = role === 'owner' ? collection(db, 'commerceRxThreads') : query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId));
-    const unsubRx = pharmacyId || role === 'owner' ? onSnapshot(rxQ, (snap) => setThreads(snap.docs.map((x) => { const d: any = x.data(); return { id: x.id, customer: d.patientName || 'عميل دوايا', orderId: x.id, unread: d.status === 'waiting_pharmacist' ? 1 : 0, rx: true,
-      messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }; })), onErr) : () => {};
+    // Bounded, pharmacy-scoped listeners only (see listenerBounds.ts):
+    // everything still active + the last 180 days, each capped. Owner/admin
+    // get no whole-collection order/Rx listener (private chat/Rx privacy;
+    // rules deny it too) — without a pharmacyId there is nothing to listen to.
+    const listenerUnsubs: Array<() => void> = [];
+    let listenersDisposed = false;
+    if (!pharmacyId) { setOrders([]); setThreads([]); }
+    if (pharmacyId) {
+      const cutoff = listenerWindowCutoff(Date.now());
+      const orderSets = new Map<string, Map<string, any>>();
+      const rxSets = new Map<string, Map<string, any>>();
+      const publishOrders = () => setOrders(
+        unionListenerDocs(orderSets.values())
+          .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+          .map(mapOrder)
+      );
+      const publishRx = () => setThreads(
+        unionListenerDocs(rxSets.values())
+          .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+          .map((d: any) => ({ id: d.id, customer: d.patientName || 'عميل دوايا', orderId: d.id, unread: d.status === 'waiting_pharmacist' ? 1 : 0, rx: true,
+            messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }))
+      );
+      const attach = (
+        key: string, qRef: any, sets: Map<string, Map<string, any>>,
+        publish: () => void, fallbackQuery?: () => any
+      ) => {
+        if (listenersDisposed) return;
+        listenerUnsubs.push(onSnapshot(qRef, (snap: any) => {
+          if (listenersDisposed) return;
+          const set = new Map<string, any>();
+          snap.docs.forEach((x: any) => set.set(x.id, { id: x.id, ...x.data() }));
+          sets.set(key, set);
+          publish();
+        }, (e: any) => {
+          // Only a not-yet-deployed composite index falls back, to a capped
+          // query in the same pharmacy scope. Permission errors stay denied.
+          if (!listenersDisposed && fallbackQuery && isMissingIndexError(e)) attach(key, fallbackQuery(), sets, publish);
+          else onErr(e);
+        }));
+      };
+      attach('orders:active',
+        query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId),
+          where('status', 'in', [...ACTIVE_REMOTE_ORDER_STATUSES]), limit(ORDER_ACTIVE_LISTENER_LIMIT)),
+        orderSets, publishOrders);
+      attach('orders:recent',
+        query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId),
+          where('updatedAt', '>=', cutoff), orderBy('updatedAt', 'desc'), limit(ORDER_RECENT_LISTENER_LIMIT)),
+        orderSets, publishOrders,
+        () => query(collection(db, 'commerceOrders'), where('pharmacyId', '==', pharmacyId),
+          limit(ORDER_ACTIVE_LISTENER_LIMIT + ORDER_RECENT_LISTENER_LIMIT)));
+      attach('rx:active',
+        query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId),
+          where('status', 'in', [...ACTIVE_RX_STATUSES]), limit(RX_ACTIVE_LISTENER_LIMIT)),
+        rxSets, publishRx);
+      attach('rx:recent',
+        query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId),
+          where('updatedAt', '>=', cutoff), orderBy('updatedAt', 'desc'), limit(RX_RECENT_LISTENER_LIMIT)),
+        rxSets, publishRx,
+        () => query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId),
+          limit(RX_ACTIVE_LISTENER_LIMIT + RX_RECENT_LISTENER_LIMIT)));
+    }
+    const unsubOrders = () => { listenersDisposed = true; listenerUnsubs.forEach((u) => { try { u(); } catch { /* ignore */ } }); };
+    const unsubRx = () => {};
     // Phase 3.4: repair the private conversion mirror from the canonical
     // public unitRules on open, so the first accept already converts a
     // custom pack correctly. Conversion only — no prices, no inventory
@@ -228,8 +297,12 @@ export default function App() {
     return () => { unsubOrders(); unsubRx(); unsubInv(); unsubProfile(); };
   }, [user, role, pharmacyId]);
   useEffect(() => { save('dp-items', items); }, [items]);
-  useEffect(() => { save('dp-orders', orders); }, [orders]);
-  useEffect(() => { save('dp-threads', threads); }, [threads]);
+  useEffect(() => {
+    // One-time cleanup of private order/Rx copies older builds persisted.
+    try {
+      for (const k of ['dp-orders', 'dp-threads', 'dp-orders-v3', 'dp-threads-v3']) localStorage.removeItem(k);
+    } catch { /* ignore */ }
+  }, []);
   useEffect(() => { save('dp-discounts', discounts); }, [discounts]);
   useEffect(() => { save('dp-joins', joins); }, [joins]);
   useEffect(() => { save('dp-open', openState); }, [openState]);
