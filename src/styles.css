@@ -337,3 +337,13 @@ html.native-app .login,html.native-app .splash{padding-top:calc(28px + max(env(s
 .reason-presets button{border-radius:999px;font-weight:700}
 .reason-presets button.active{background:var(--navy);color:#fff;border-color:var(--navy)}
 @media(min-width:761px){.sheet-backdrop{align-items:center}}
+
+/* P2 accessibility (2026-12-21): 44px touch targets + visible focus. */
+button, input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]),
+select, textarea { min-height: 44px; }
+.icon-btn { min-width: 44px; }
+input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: none; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; border-radius: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

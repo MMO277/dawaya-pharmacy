@@ -1,0 +1,16 @@
+{
+  "name": "دوايا صيدليات",
+  "short_name": "دوايا صيدليات",
+  "description": "تطبيق شركاء دوايا للصيدليات المتعاقدة: الطلبات والمخزون والشات مع العملاء.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "lang": "ar",
+  "dir": "rtl",
+  "theme_color": "#101E36",
+  "background_color": "#F3F7FC",
+  "icons": [
+    { "src": "/brand/dawaya-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

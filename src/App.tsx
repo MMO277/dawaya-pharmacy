@@ -290,7 +290,7 @@ export default function App() {
           </div>
         </div>
         <div className="top-actions">
-          <button className="icon-btn" aria-label="التنبيهات" onClick={() => setShowNotifs(!showNotifs)}>
+          <button className="icon-btn" aria-label="التنبيهات" aria-expanded={showNotifs} onClick={() => setShowNotifs(!showNotifs)}>
             <UnslopIcon name="bell" size={19} />{(orders.filter((o) => o.status === 'new' || o.status === 'seen').length + unread + lowItems.length) > 0 &&
               <em>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length + unread + lowItems.length}</em>}
           </button>
@@ -317,7 +317,7 @@ export default function App() {
 
       <nav className="tabs" aria-label="أقسام التطبيق">
         {tabs.map((t) => (
-          <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
+          <button key={t.id} className={tab === t.id ? 'active' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
             {t.label}{!!t.badge && <em>{t.badge}</em>}
           </button>
         ))}
@@ -340,7 +340,7 @@ export default function App() {
 
       <nav className="bottom-nav" aria-label="تنقل سفلي">
         {tabs.slice(0, 6).map((t) => (
-          <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
+          <button key={t.id} className={tab === t.id ? 'active' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
             <span className="nav-icon"><UnslopIcon name={{orders:'clipboard',messages:'chat',inventory:'package',discount:'tag',reports:'chart',account:'user',admin:'shield'}[t.id]} size={20} /></span>
             <span>{{orders:'الطلبات',messages:'الرسائل',inventory:'المخزون',discount:'الخصم',reports:'تقارير',account:'الحساب',admin:'الإدارة'}[t.id]}</span>{!!t.badge && <em>{t.badge}</em>}
           </button>
@@ -434,10 +434,20 @@ function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: 
         {notice && <div className="toast">{notice}</div>}
         {!sent ? (
           <form onSubmit={(e) => { e.preventDefault(); setSent(true); toast('اتقدم طلب الانضمام، وهو قيد مراجعة صاحب المنصة.'); }}>
-            {([['pharmacy', 'اسم الصيدلية'], ['owner', 'اسم صاحب الصيدلية'], ['phone', 'رقم التواصل'], ['licence', 'رقم الرخصة'], ['area', 'المنطقة / العنوان']] as const).map(([k, label]) => (
-              <label key={k}>{label}<input required value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></label>
+            {([
+              ['pharmacy', 'اسم الصيدلية', 'text', 'organization'],
+              ['owner', 'اسم صاحب الصيدلية', 'text', 'name'],
+              ['phone', 'رقم التواصل', 'tel', 'tel'],
+              ['licence', 'رقم الرخصة', 'text', 'off'],
+              ['area', 'المنطقة / العنوان', 'text', 'street-address'],
+            ] as const).map(([k, label, type, autoComplete]) => (
+              <label key={k} htmlFor={`join-${k}`}>{label}
+                <input id={`join-${k}`} name={k} type={type} autoComplete={autoComplete}
+                  inputMode={type === 'tel' ? 'tel' : undefined} dir={type === 'tel' ? 'ltr' : undefined}
+                  required value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+              </label>
             ))}
-            <label>صورة الرخصة<input type="file" accept="image/*" /></label>
+            <label htmlFor="join-licence-image">صورة الرخصة<input id="join-licence-image" type="file" accept="image/*" /></label>
             <button className="primary" type="submit">تقديم طلب الانضمام</button>
           </form>
         ) : (
@@ -552,11 +562,34 @@ function ReasonSheet({ kind, order, busy, onClose, onConfirm }: {
   const [custom, setCustom] = useState('');
   const reason = resolveReason(preset, custom);
   const copy = REASON_SHEET_COPY[kind];
+  const sheetRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    sheetRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+      if (e.key === 'Tab' && sheetRef.current) {
+        const focusable = Array.from(
+          sheetRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled]), input:not([disabled])'),
+        );
+        if (!focusable.length) return;
+        const firstEl = focusable[0];
+        const lastEl = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+        else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      previouslyFocused?.focus?.();
+    };
+  }, [busy, onClose]);
   return (
     <div className="sheet-backdrop" role="presentation" onClick={() => !busy && onClose()}>
-      <section className="sheet" role="dialog" aria-modal="true" aria-label={copy.title}
+      <section ref={sheetRef} className="sheet" role="dialog" aria-modal="true" aria-labelledby="reason-sheet-title"
         onClick={(e) => e.stopPropagation()}>
-        <div className="row between"><h3>{copy.title}</h3>
+        <div className="row between"><h3 id="reason-sheet-title">{copy.title}</h3>
           <button className="ghost" disabled={busy} onClick={onClose}>إغلاق</button></div>
         <p className="muted">طلب {order.id} · {order.customer}. {copy.note}</p>
         <div className="reason-presets">
@@ -813,7 +846,7 @@ function Messages({ threads, setThreads, retention, toast, orders, setOrders }: 
                 <button key={q} onClick={() => send(q)}>{q}</button>)}
             </div>
             <div className="row">
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="اكتب ردك… (حد ضد السبام: رسالة كل 3 ثواني)" />
+              <input value={text} aria-label="ردك على العميل" onChange={(e) => setText(e.target.value)} placeholder="اكتب ردك… (حد ضد السبام: رسالة كل 3 ثواني)" />
               <button className="primary" onClick={() => send()}>إرسال</button>
             </div>
           </article>
@@ -885,11 +918,11 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
       <article className="card">
         <h3>جرد ذكي AI — شيت Excel / CSV</h3>
         <p className="muted">ارفع ملف أو الصق جدول بالأعمدة: الاسم، المادة الفعالة، السعر، الكمية. الموقع يقرأه لوحده ويعرض معاينة قبل التطبيق.</p>
-        <input type="file" accept=".csv,.tsv,.txt" onChange={async (e) => {
+        <input type="file" accept=".csv,.tsv,.txt" aria-label="رفع شيت الجرد Excel أو CSV" onChange={async (e) => {
           const file = e.target.files?.[0]; if (!file) return;
           const raw = await file.text(); setSheet(raw); parseSheet(raw);
         }} />
-        <textarea rows={5} placeholder="الاسم,المادة الفعالة,السعر,الكمية" value={sheet} onChange={(e) => setSheet(e.target.value)} />
+        <textarea rows={5} aria-label="لصق جدول الجرد: الاسم، المادة الفعالة، السعر، الكمية" placeholder="الاسم,المادة الفعالة,السعر,الكمية" value={sheet} onChange={(e) => setSheet(e.target.value)} />
         <div className="row wrap"><button className="primary" onClick={() => parseSheet(sheet)}>قراءة الشيت ومعاينة</button>
           {preview && <button className="primary" onClick={applySheet}>تطبيق الأسعار والكميات</button>}</div>
         {preview && <table><thead><tr><th>الدواء</th><th>المادة</th><th>السعر</th><th>الكمية</th><th>الحالة</th></tr></thead>
@@ -898,7 +931,7 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
       </article>
 
       <div className="row wrap">
-        <input className="grow" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="بحث بالاسم أو المادة الفعالة أو الباركود…" />
+        <input className="grow" type="search" aria-label="بحث في المخزون بالاسم أو المادة الفعالة أو الباركود" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="بحث بالاسم أو المادة الفعالة أو الباركود…" />
         <button onClick={() => toast('مسح الباركود بالكاميرا ييجي مع تطبيق Capacitor، والإدخال اليدوي شغال هنا.')}>مسح باركود</button>
       </div>
 
@@ -1033,7 +1066,7 @@ function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMe
               <button className="primary" onClick={() => fileRef.current?.click()}>رفع اللوجو</button>
               {logo && <button onClick={() => setLogo('')}>حذف</button>}
             </div></div>
-          <input ref={fileRef} hidden type="file" accept="image/*" onChange={(e) => e.target.files?.[0] && uploadLogo(e.target.files[0])} />
+          <input ref={fileRef} hidden type="file" accept="image/*" aria-label="رفع لوجو الصيدلية" onChange={(e) => e.target.files?.[0] && uploadLogo(e.target.files[0])} />
           <p className="muted">الصورة تتضغط وتتصغر تلقائيًا (أقصى 256×256) وتظهر في الهيدر وبطاقة الصيدلية.</p>
         </article>
 
@@ -1153,9 +1186,9 @@ function LinkSettings({ pharmacyId, linkMethod, toast }: { pharmacyId?: string; 
     <div>
       <div className="grid">
         <label>عنوان API سيستم الصيدلية (Base URL)
-          <input dir="ltr" placeholder="https://pharmacy.example.com/api" value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} /></label>
+          <input dir="ltr" type="url" autoComplete="off" placeholder="https://pharmacy.example.com/api" value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} /></label>
         <label>رابط Webhook استقبال الطلبات عند الصيدلية
-          <input dir="ltr" placeholder="https://pharmacy.example.com/dawaya/webhook" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} /></label>
+          <input dir="ltr" type="url" autoComplete="off" placeholder="https://pharmacy.example.com/dawaya/webhook" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} /></label>
       </div>
       <div className="row wrap">
         <button onClick={generateKey}>{keyLast4 ? 'توليد مفتاح API جديد (يلغي القديم)' : 'توليد مفتاح API خاص بالصيدلية'}</button>

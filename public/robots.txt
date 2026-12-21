@@ -1,0 +1,3 @@
+# دوايا صيدليات — partner login app, not for search indexing.
+User-agent: *
+Disallow: /
