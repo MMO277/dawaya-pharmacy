@@ -35,15 +35,19 @@ test('Cloudflare _headers carries the security headers', () => {
     "Content-Security-Policy: default-src 'self'; script-src 'self' https://apis.google.com",
     "object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     'Content-Security-Policy-Report-Only:',
-    // Tightened connect-src is report-only: the linking screen tests a
-    // pharmacy-entered API/webhook URL (arbitrary https origin by design),
-    // so enforcing it would break linking. Violations report to main Dawaya.
-    'connect-src \'self\' https://dawaya.online https://firestore.googleapis.com wss://firestore.googleapis.com',
+    // Enforced connect-src is an allowlist (Dawaya + Firebase/Google auth):
+    // no bare https:/wss: scheme that would let injected script exfiltrate
+    // anywhere. The linking screen's browser test of a pharmacy-entered
+    // URL is therefore honestly unavailable (server-side test is the fix).
+    'connect-src \'self\' https://dawaya.online https://firestore.googleapis.com wss://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com',
     'report-uri https://dawaya.online/api/csp-report',
     'Cache-Control: public, max-age=31536000, immutable',
   ]) {
     assert.ok(headers.includes(header), header);
   }
+  const enforced = headers.split('\n').find((l) => l.includes('Content-Security-Policy:')) || '';
+  assert.ok(!/connect-src[^;]*\bhttps:(\s|;|$)/.test(enforced), 'no bare https: in enforced connect-src');
+  assert.ok(!/connect-src[^;]*\bwss:(\s|;|$)/.test(enforced), 'no bare wss: in enforced connect-src');
 });
 
 test('APK workflow signs release from secrets, never a committed key', () => {
@@ -57,6 +61,13 @@ test('APK workflow signs release from secrets, never a committed key', () => {
     assert.ok(workflow.includes(secret), secret);
   }
   assert.ok(workflow.includes('assembleRelease'));
+  // Fail closed: no debug-signed build/publish path at all. Without the
+  // signing secret the workflow errors before building anything.
+  assert.ok(!workflow.includes('assembleDebug'));
+  assert.ok(!workflow.includes('mode=debug'));
+  assert.ok(!workflow.includes('resources/debug.keystore'));
+  assert.ok(workflow.includes('Refusing to build or publish a debug-signed APK'));
+  assert.match(workflow, /ANDROID_KEYSTORE_BASE64 secret is not set[\s\S]{0,200}exit 1/);
   // Passwords reach Gradle via the environment, not a written file.
   assert.ok(workflow.includes("System.getenv('ANDROID_KEYSTORE_PASSWORD')"));
   assert.ok(!/storePassword\s+'(?!android')/.test(workflow), 'no literal release password');

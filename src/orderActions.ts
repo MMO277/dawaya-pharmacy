@@ -3,6 +3,7 @@ import {
   acceptOrderViaTrustedWorker,
   cancelOrderViaTrustedWorker,
   returnOrderViaTrustedWorker,
+  paymentConfirmViaTrustedWorker,
   type TrustedDecision,
 } from './trustedOrderAcceptClient';
 import { planOrderAction, OrderActionError, type PharmacyAction } from './orderTransaction';
@@ -212,4 +213,25 @@ export async function runOrderAction(
         : `العملية ما كملتش في السحابة ومفيش حاجة اتغيرت. جرّب تاني.${code ? ` (${code})` : ''}`,
     );
   }
+}
+
+
+/**
+ * Confirm receipt of the order's manual payment via the trusted
+ * endpoint only (rules deny direct client writes to order.payment).
+ */
+export async function confirmPaymentReceipt(
+  orderId: string,
+  expectedPharmacyId: string,
+): Promise<RunnerResult> {
+  const order = await readCloudOrder(orderId);
+  assertOwnPharmacy(order, expectedPharmacyId);
+  const idToken = await requireIdToken();
+  const result = await paymentConfirmViaTrustedWorker({ orderId, idToken });
+  if (!result.ok) throw new OrderActionError(result.error || 'trusted-payment-confirm-failed', result.message);
+  return {
+    noop: Boolean(result.already),
+    remoteStatus: result.status || String(order.status || ''),
+    message: result.message,
+  };
 }

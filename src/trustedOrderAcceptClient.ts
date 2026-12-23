@@ -142,3 +142,43 @@ export async function returnOrderViaTrustedWorker(args: {
 }): Promise<TrustedOrderResult> {
   return postTrustedOrderAction({ ...args, action: 'return', body: { reason: String(args.reason || '').trim() } });
 }
+
+/**
+ * Confirm receipt of a manual payment (cash / Vodafone Cash / InstaPay).
+ * Server-only transition: POST {base}/api/orders/:id/payment-confirm {}
+ * The endpoint authorizes the assigned pharmacy (or assigned courier)
+ * and stamps the order; there is no direct-Firestore fallback, because
+ * the rules deny client writes to the payment field.
+ */
+export async function paymentConfirmViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult & { paymentStatus?: string }> {
+  const base = (args.baseUrl ?? trustedBaseUrl()).replace(/\/+$/, '');
+  if (!args.idToken) return { ok: false, error: 'NO_ID_TOKEN', message: 'لازم تسجل دخولك الأول، ومفيش حاجة اتغيرت.' };
+  let resp: Response;
+  try {
+    resp = await (args.fetchFn ?? fetch)(
+      `${base}/api/orders/${encodeURIComponent(args.orderId)}/payment-confirm`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.idToken}` },
+        body: JSON.stringify({}),
+      },
+    );
+  } catch {
+    return { ok: false, error: 'NETWORK', message: 'مفيش اتصال بخدمة الدفع، ومفيش حاجة اتغيرت. جرّب تاني.' };
+  }
+  const data = await resp.json().catch(() => ({}));
+  const ok = resp.ok && data?.ok === true;
+  return {
+    ok,
+    status: typeof data?.status === 'string' ? data.status : undefined,
+    already: Boolean(data?.already),
+    error: ok ? undefined : String(data?.error || `HTTP_${resp.status}`),
+    message: String(data?.message || (ok ? 'تم تأكيد استلام المبلغ.' : 'تأكيد الاستلام ما كملش، ومفيش حاجة اتغيرت.')),
+    paymentStatus: typeof data?.paymentStatus === 'string' ? data.paymentStatus : undefined,
+  };
+}
