@@ -9,9 +9,15 @@ editing. Nothing in the app claims automatic sync.
 Per-pharmacy preparation: the pharmacy owner can store API base URL +
 webhook URL and generate an API key in the app (Account → ربط سيستم
 الصيدلية, owner only). Only the SHA-256 hash + last 4 chars are
-stored, in Firestore `commercePharmacyPrivate/{pharmacyId}.linking`
-(`method`, `apiBaseUrl`, `webhookUrl`, `keyHash`, `keyLast4`,
-`lastSync`). Regenerating a key invalidates the old one. URLs are
+stored, in the owner-only Firestore document
+`commercePharmacyLinkingPrivate/{pharmacyId}` (shape
+`{ pharmacyId, linking, updatedAt }`; `linking` holds `method`,
+`apiBaseUrl`, `webhookUrl`, `keyHash`, `keyLast4`, `lastSync`).
+Only the pharmacy owner fetches or writes it — other staff roles
+never request it in the client, and main Dawaya rules (PR40) enforce
+owner-only server-side. It no longer lives in the member-readable
+`commercePharmacyPrivate` inventory document. Regenerating a key
+invalidates the old one. URLs are
 shape-validated client-side (HTTPS, public hostname, no credentials,
 no fragment, no private/loopback IP literal) before storage.
 
@@ -54,6 +60,11 @@ Endpoints to implement:
 
 ## Rules dependency
 
-`linking.keyHash` currently sits in the member-readable private
-document. Main Dawaya rules must move linking to an owner-only
-document before sync is enabled — see `docs/SECURITY_DEPENDENCIES.md`.
+Done client-side: linking settings (incl. `keyHash`) read/write only
+the owner-only `commercePharmacyLinkingPrivate/{pharmacyId}` document
+(main Dawaya PR40 rules). Any legacy `linking` field left in
+`commercePharmacyPrivate/{pharmacyId}` from before the move must be
+purged server-side in main Dawaya — this client no longer reads or
+writes it, and commerce is still closed. See
+`docs/SECURITY_DEPENDENCIES.md` for the remaining private-document
+items.

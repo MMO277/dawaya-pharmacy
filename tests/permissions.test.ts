@@ -63,3 +63,29 @@ test('App gates payment/linking fetches and order actions by permission', () => 
   assert.ok(actions.includes('ACTION_PERMISSION'));
   assert.ok(actions.includes("can(staffRole, 'confirmPaymentReceipt')"));
 });
+
+test('linking settings live only in owner-only commercePharmacyLinkingPrivate', () => {
+  const app = read('src/App.tsx');
+  const start = app.indexOf('// ---- Pharmacy-system linking');
+  const end = app.indexOf('function Admin(', start);
+  assert.ok(start >= 0 && end > start);
+  const linking = app.slice(start, end);
+  // Read + write both target the owner-only document, same shape
+  // { pharmacyId, linking, updatedAt } as main Dawaya PR40 rules.
+  assert.ok(linking.includes("getDoc(doc(db, 'commercePharmacyLinkingPrivate', pharmacyId))"));
+  assert.ok(linking.includes("setDoc(doc(db, 'commercePharmacyLinkingPrivate', pharmacyId)"));
+  assert.ok(linking.includes('{ pharmacyId, linking: {'));
+  assert.ok(linking.includes('updatedAt: Date.now()'));
+  // Never the member-readable inventory document again.
+  assert.ok(!linking.includes("'commercePharmacyPrivate'"));
+  // Owner-only fetch/write: rendered only for manageLinking, and the
+  // component itself re-checks before requesting or saving, so other
+  // roles never fetch the document.
+  assert.ok(app.includes('<LinkSettings pharmacyId={pharmacyId} staffRole={staffRole}'));
+  assert.ok(linking.includes("if (!pharmacyId || !can(staffRole, 'manageLinking')) return;"));
+  assert.ok(linking.includes("if (!can(staffRole, 'manageLinking'))"));
+  assert.equal(can('pharmacy_owner', 'manageLinking'), true);
+  for (const role of ['pharmacy_manager', 'pharmacist', 'pharmacy_employee', 'owner', 'admin', '']) {
+    assert.equal(can(role, 'manageLinking'), false, role);
+  }
+});
