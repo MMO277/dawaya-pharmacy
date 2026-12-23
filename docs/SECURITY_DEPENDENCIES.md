@@ -22,14 +22,17 @@ Required rule changes in main Dawaya:
 1. `commercePharmacyPrivate/{pharmacyId}` — today any pharmacy member
    (incl. employee, and couriers by email/uid, and admin) can get and
    update/delete the whole document, which mixes inventory, cost
-   prices, courier contacts, unit rules and `linking` (API key hash,
-   URLs). Split it:
+   prices, courier contacts and unit rules. Split it:
    - inventory/prices write: owner/manager only; pharmacist clinical
      flags (`rxOnly`, `minShelfBoxes`) only; employee read-only or no
-     read of cost/linking fields.
-   - `linking` (key hash, URLs, method): owner only, in its own
-     document (e.g. `commercePharmacyLinkingPrivate/{id}`), never
-     member/courier/admin readable.
+     read of cost fields.
+   - `linking` (key hash, URLs, method): done — this client now
+     reads/writes only the owner-only
+     `commercePharmacyLinkingPrivate/{pharmacyId}` document (shape
+     `{ pharmacyId, linking, updatedAt }`, main PR40 rules); other
+     roles never fetch it. Main must still purge any legacy `linking`
+     field left in `commercePharmacyPrivate` server-side and keep it
+     member/courier/admin unreadable.
    - delete: nobody client-side.
    - field-level validation: price/qty ranges, no payment identifiers
      (already), inventory entry shape.

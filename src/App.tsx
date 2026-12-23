@@ -1604,7 +1604,7 @@ function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDelivery
           ))}
         </div>
         {canLinking
-          ? <LinkSettings pharmacyId={pharmacyId} linkMethod={linkMethod} setLinkMethod={setLinkMethod} toast={toast} />
+          ? <LinkSettings pharmacyId={pharmacyId} staffRole={staffRole} linkMethod={linkMethod} setLinkMethod={setLinkMethod} toast={toast} />
           : <p className="muted">إعدادات الربط ومفتاح API للمالك بس. دورك الحالي ما يقدرش يشوفها ولا يغيّرها.</p>}
       </article>
 
@@ -1746,10 +1746,12 @@ function PaymentSettings({ pharmacyId, toast }: { pharmacyId?: string; toast: (m
 }
 
 // ---- Pharmacy-system linking: per-pharmacy API/Webhook settings ----
-// Settings + key HASH are stored in commercePharmacyPrivate/{pharmacyId}.linking
-// (same private doc as inventory). The plaintext API key is shown once at
-// generation and never stored. Connection test calls the pharmacy system's
-// own /health (and webhook ping) directly from the browser.
+// Settings + key HASH are stored in the owner-only
+// commercePharmacyLinkingPrivate/{pharmacyId} document (shape
+// { pharmacyId, linking, updatedAt }, main Dawaya PR40 rules) — never in
+// the member-readable commercePharmacyPrivate inventory document. The
+// plaintext API key is shown once at generation and never stored. No
+// browser connection test / webhook ping exists (SSRF, see below).
 async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -1758,13 +1760,14 @@ function newApiKey(): string {
   const bytes = new Uint8Array(24); crypto.getRandomValues(bytes);
   return 'dwk_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-function LinkSettings({ pharmacyId, linkMethod, setLinkMethod, toast }: {
-  pharmacyId?: string; linkMethod: string; setLinkMethod: (s: string) => void; toast: (m: string) => void;
+function LinkSettings({ pharmacyId, staffRole, linkMethod, setLinkMethod, toast }: {
+  pharmacyId?: string; staffRole: string; linkMethod: string; setLinkMethod: (s: string) => void; toast: (m: string) => void;
 }) {
-  // Settings live in commercePharmacyPrivate/{id}.linking only — no
-  // localStorage copy. Owner-only in the client (Account gates this);
-  // main-repo rules must split this out of the member-readable private
-  // document (docs/SECURITY_DEPENDENCIES.md).
+  // Settings live in commercePharmacyLinkingPrivate/{id}.linking only —
+  // no localStorage copy. Owner-only twice over: Account renders this
+  // only for manageLinking (pharmacy_owner), and the fetch/write below
+  // re-check the permission, so no other role ever requests the
+  // document. Main-repo rules (PR40) enforce owner-only server-side.
   const [apiBaseUrl, setApiBaseUrl] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [keyLast4, setKeyLast4] = useState('');
@@ -1773,8 +1776,9 @@ function LinkSettings({ pharmacyId, linkMethod, setLinkMethod, toast }: {
 
   useEffect(() => {
     let alive = true;
-    if (!pharmacyId) return;
-    getDoc(doc(db, 'commercePharmacyPrivate', pharmacyId)).then((snap) => {
+    // Owner-only fetch: other roles never request linking settings.
+    if (!pharmacyId || !can(staffRole, 'manageLinking')) return;
+    getDoc(doc(db, 'commercePharmacyLinkingPrivate', pharmacyId)).then((snap) => {
       if (!alive) return;
       const l: any = snap.data()?.linking || {};
       if (typeof l.apiBaseUrl === 'string') setApiBaseUrl(l.apiBaseUrl);
@@ -1785,15 +1789,16 @@ function LinkSettings({ pharmacyId, linkMethod, setLinkMethod, toast }: {
     }).catch(() => { /* fields stay empty; save reports errors honestly */ });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pharmacyId]);
+  }, [pharmacyId, staffRole]);
 
   const persist = async (extra: Record<string, unknown>): Promise<boolean> => {
+    if (!can(staffRole, 'manageLinking')) { toast('إعدادات الربط للمالك بس، ومفيش حاجة اتحفظت.'); return false; }
     if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فإعدادات الربط مش هتتحفظ هنا.'); return false; }
     if (isOffline()) { toast('مفيش اتصال، فإعدادات الربط ما اتحفظتش.'); return false; }
     const urlError = validateLinkingUrl(apiBaseUrl) || validateLinkingUrl(webhookUrl);
     if (urlError) { toast(urlError + ' ومفيش حاجة اتحفظت.'); return false; }
     try {
-      await setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId),
+      await setDoc(doc(db, 'commercePharmacyLinkingPrivate', pharmacyId),
         { pharmacyId, linking: { method: linkMethod, apiBaseUrl: apiBaseUrl.trim(), webhookUrl: webhookUrl.trim(), keyLast4, lastSync, ...extra }, updatedAt: Date.now() },
         { merge: true });
       return true;
