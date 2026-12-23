@@ -347,3 +347,14 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Retest 2026-12-23: login clipped at 320px (338px container). Grid items
+   must be allowed to shrink below content size on small phones. */
+.login-wrap>*{min-width:0}
+.login-copy h1{overflow-wrap:break-word}
+@media(max-width:400px){
+  .login{padding:20px 14px}
+  .login-features{gap:6px}
+  .login-features div{padding:10px 6px}
+  .login .google-btn{width:100%;white-space:normal}
+}
