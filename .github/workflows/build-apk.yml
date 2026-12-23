@@ -26,8 +26,10 @@ concurrency:
 #     ANDROID_KEYSTORE_PASSWORD  keystore password
 #     ANDROID_KEY_ALIAS          key alias inside the keystore
 #     ANDROID_KEY_PASSWORD       key password
-#   Until those secrets exist the workflow falls back to the temporary
-#   debug-signed APK so the build keeps working, and warns loudly.
+#   FAIL CLOSED: without those secrets (and outside the explicit
+#   ephemeral dry-run) the workflow errors out and publishes nothing.
+#   There is no debug-signed fallback: the committed debug key is public,
+#   so a debug-signed "latest" APK would let anyone sign an update.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -50,8 +52,8 @@ jobs:
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Release signing secret found: building a release-signed APK."
           else
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Falling back to the TEMPORARY debug-signed APK. Set the release signing secrets per ANDROID_RELEASE_SIGNING.md."
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set. Refusing to build or publish a debug-signed APK. Set the four release signing secrets per ANDROID_RELEASE_SIGNING.md, then re-run."
+            exit 1
           fi
       - run: npm ci
       - run: npm run build
@@ -156,47 +158,13 @@ jobs:
           keytool -list -v -keystore android/app/release.keystore \
             -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
             | grep -E 'SHA1:|SHA256:'
-      - name: Configure temporary debug signing (fallback only)
-        if: steps.signing.outputs.mode == 'debug'
-        run: |
-          set -e
-          echo "::warning::Debug-signed APK: anyone with this repo can sign with the committed debug key. This fallback exists only until the release keystore secrets are set."
-          if [ -f resources/debug.keystore ]; then
-            cp resources/debug.keystore android/app/debug.keystore
-            python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path('android/app/build.gradle')
-          s = p.read_text()
-          signing = """
-              signingConfigs {
-                  debug {
-                      storeFile file('debug.keystore')
-                      storePassword 'android'
-                      keyAlias 'androiddebugkey'
-                      keyPassword 'android'
-                      storeType 'PKCS12'
-                  }
-              }
-          """
-          if 'signingConfigs' not in s:
-              s = s.replace('    buildTypes {', signing + '    buildTypes {', 1)
-          p.write_text(s)
-          PY
-            keytool -list -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:|SHA256:'
-          else
-            echo "::warning::resources/debug.keystore is gone and no release secrets are set: using the runner's ephemeral debug key. Installed apps will not update in place."
-          fi
       - name: Build APK
         working-directory: android
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -e
-          if [ "$SIGNING_MODE" = "release" ]; then
-            ./gradlew assembleRelease
-          else
-            ./gradlew assembleDebug
-          fi
+          ./gradlew assembleRelease
       - name: Verify APK signature
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
@@ -213,30 +181,22 @@ jobs:
             done
           fi
           if [ -z "$APKSIGNER" ]; then
-            if [ "$SIGNING_MODE" = "release" ]; then
-              echo "::error::apksigner not found; cannot verify release signature. Failing closed."
-              exit 1
-            fi
-            echo "::warning::apksigner not found on runner; debug APK certificate not printed."
-            exit 0
+            echo "::error::apksigner not found; cannot verify release signature. Failing closed."
+            exit 1
           fi
           "$APKSIGNER" verify --print-certs "$APK" > /tmp/apksigner-certs.txt
           grep -iE 'certificate (DN|SHA-256 digest|SHA-1 digest)' /tmp/apksigner-certs.txt || cat /tmp/apksigner-certs.txt
-          if [ "$SIGNING_MODE" = "release" ]; then
-            # The committed debug key must never sign a release build.
-            DEBUG_SHA256="8b0a296e5b5d1795f046eb31ad192696fcc3f2f01579dc86c6cb57287a60fd50"
-            if grep -qi "$DEBUG_SHA256" /tmp/apksigner-certs.txt; then
-              echo "::error::Release APK is signed with the committed DEBUG key. Refusing."
-              exit 1
-            fi
-            if grep -qi 'CN=Android Debug' /tmp/apksigner-certs.txt; then
-              echo "::error::Release APK signer is CN=Android Debug. Refusing."
-              exit 1
-            fi
-            echo "Release signature verified: signer is not the debug key."
-          else
-            echo "::warning::Debug-signed APK (temporary fallback until release secrets are set)."
+          # The committed debug key must never sign a release build.
+          DEBUG_SHA256="8b0a296e5b5d1795f046eb31ad192696fcc3f2f01579dc86c6cb57287a60fd50"
+          if grep -qi "$DEBUG_SHA256" /tmp/apksigner-certs.txt; then
+            echo "::error::Release APK is signed with the committed DEBUG key. Refusing."
+            exit 1
           fi
+          if grep -qi 'CN=Android Debug' /tmp/apksigner-certs.txt; then
+            echo "::error::Release APK signer is CN=Android Debug. Refusing."
+            exit 1
+          fi
+          echo "Release signature verified: signer is not the debug key."
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.dry_run && !inputs.ephemeral_release_test }}
         with:
