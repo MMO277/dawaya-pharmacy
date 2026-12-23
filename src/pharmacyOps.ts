@@ -212,3 +212,220 @@ export function isCspAllowedConnectUrl(raw: string): boolean {
     return false;
   }
 }
+
+/* ---- Rx chat (commerceRxThreads.messages) ---- */
+
+export const CHAT_MAX_CHARS = 1000;
+export const CHAT_MIN_INTERVAL_MS = 3000;
+export const CHAT_MAX_MESSAGES = 500;
+
+export interface RxChatMessage {
+  id: string;
+  sender: 'patient' | 'pharmacist';
+  text: string;
+  time: string;
+  sentAt: number;
+}
+
+export function validateChatText(raw: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return 'اكتب الرسالة الأول.';
+  if (text.length > CHAT_MAX_CHARS) return `الرسالة طويلة — أقصى حد ${CHAT_MAX_CHARS} حرف.`;
+  return '';
+}
+
+/** Append-only plan for a pharmacist reply inside a transaction: the
+ *  existing array is preserved verbatim (no rewrite/delete of patient
+ *  messages), the pharmacy binding must match, and the anti-spam
+ *  interval is checked against the last pharmacist message in the
+ *  cloud copy, not just local state. Throws Error with a stable code. */
+export function planRxReply(input: {
+  thread: Record<string, any> | null;
+  expectedPharmacyId: string;
+  text: string;
+  now: number;
+  messageId: string;
+}): { messages: RxChatMessage[]; updatedAt: number; pharmacistLastReplyAt: number } {
+  const { thread, expectedPharmacyId, now } = input;
+  if (!thread) throw new Error('rx-not-found');
+  if (!expectedPharmacyId || String(thread.pharmacyId || '') !== expectedPharmacyId) {
+    throw new Error('rx-other-pharmacy');
+  }
+  const invalid = validateChatText(input.text);
+  if (invalid) throw new Error('rx-invalid-text');
+  const existing: any[] = Array.isArray(thread.messages) ? thread.messages : [];
+  if (existing.length >= CHAT_MAX_MESSAGES) throw new Error('rx-thread-full');
+  const lastPharmacistAt = existing.reduce(
+    (max, m) => (m?.sender === 'pharmacist' ? Math.max(max, Number(m?.sentAt || 0)) : max),
+    0,
+  );
+  if (lastPharmacistAt && now - lastPharmacistAt < CHAT_MIN_INTERVAL_MS) {
+    throw new Error('rx-too-fast');
+  }
+  const message: RxChatMessage = {
+    id: input.messageId,
+    sender: 'pharmacist',
+    text: input.text.trim(),
+    time: 'الآن',
+    sentAt: now,
+  };
+  return {
+    messages: [...existing, message],
+    updatedAt: now,
+    pharmacistLastReplyAt: now,
+  };
+}
+
+/** Unread = a patient message newer than the pharmacy's read stamp. */
+export function rxUnreadCount(thread: Record<string, any>): number {
+  const readAt = Number(thread?.pharmacistReadAt || 0);
+  const messages: any[] = Array.isArray(thread?.messages) ? thread.messages : [];
+  return messages.filter(
+    (m) => m?.sender !== 'pharmacist' && Number(m?.sentAt || 0) > readAt,
+  ).length;
+}
+
+/* ---- Inventory sheet (commercePharmacyPrivate.inventories) ---- */
+
+export interface SheetRow {
+  name: string;
+  ingredient: string;
+  price: number;
+  qty: number;
+}
+
+export const SHEET_MAX_ROWS = 500;
+
+export function parseInventorySheet(raw: string): { rows: SheetRow[]; error: string } {
+  const lines = String(raw || '').trim().split(/\r?\n/).filter((l) => l.trim());
+  if (lines.length < 2) return { rows: [], error: 'الشيت فاضي أو ناقص صفوف.' };
+  if (lines.length - 1 > SHEET_MAX_ROWS) {
+    return { rows: [], error: `الشيت أكبر من ${SHEET_MAX_ROWS} صف — قسّمه على دفعات.` };
+  }
+  const sep = lines[0].includes('\t') ? '\t' : ',';
+  const rows: SheetRow[] = [];
+  for (const line of lines.slice(1)) {
+    const [name = '', ingredient = '', price = '', qty = ''] = line.split(sep).map((s) => s.trim());
+    if (!name) continue;
+    const priceNum = Number(price);
+    const qtyNum = Number(qty);
+    if (name.length > 160 || ingredient.length > 160) {
+      return { rows: [], error: `اسم أو مادة فعالة طويلة زيادة في صف «${name.slice(0, 40)}».` };
+    }
+    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 1000000) {
+      return { rows: [], error: `سعر غير صالح لصنف «${name}» — لازم رقم أكبر من صفر.` };
+    }
+    if (!Number.isFinite(qtyNum) || qtyNum < 0 || qtyNum > 1000000 || Math.round(qtyNum) !== qtyNum) {
+      return { rows: [], error: `كمية غير صالحة لصنف «${name}» — لازم عدد صحيح صفر أو أكبر.` };
+    }
+    rows.push({ name, ingredient, price: priceNum, qty: qtyNum });
+  }
+  if (!rows.length) return { rows: [], error: 'الشيت مفيهوش صفوف صالحة.' };
+  return { rows, error: '' };
+}
+
+const normName = (v: string) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/** Match sheet rows to EXISTING inventory entries only. A row that does
+ *  not match a catalogue-bound medId already in this pharmacy's
+ *  inventory is reported unmatched and never applied: inventing a
+ *  sheet-local id would create orphan stock the patient app and the
+ *  trusted accept endpoint cannot sell. */
+export function matchSheetRows(
+  rows: SheetRow[],
+  items: Array<{ id: string; name: string }>,
+): { matched: Array<SheetRow & { medId: string }>; unmatched: SheetRow[]; duplicateMedIds: string[] } {
+  const byName = new Map<string, string>();
+  for (const item of items) {
+    const key = normName(item.name);
+    if (key && !byName.has(key)) byName.set(key, item.id);
+  }
+  const matched: Array<SheetRow & { medId: string }> = [];
+  const unmatched: SheetRow[] = [];
+  const seen = new Set<string>();
+  const duplicateMedIds: string[] = [];
+  for (const row of rows) {
+    const medId = byName.get(normName(row.name));
+    if (!medId) { unmatched.push(row); continue; }
+    if (seen.has(medId)) { duplicateMedIds.push(medId); continue; }
+    seen.add(medId);
+    matched.push({ ...row, medId });
+  }
+  return { matched, unmatched, duplicateMedIds };
+}
+
+/** Merge one matched sheet row into the stored inventory entry,
+ *  preserving every field the sheet does not own (shelfUnits, cost,
+ *  expiry, barcode, rxOnly, thresholds...). */
+export function mergeInventoryEntry(
+  existing: Record<string, any> | undefined,
+  row: SheetRow & { medId: string },
+  now: number,
+): Record<string, any> {
+  const cur = existing && typeof existing === 'object' ? existing : {};
+  return {
+    ...cur,
+    medName: row.name,
+    ingredient: row.ingredient || cur.ingredient || '',
+    boxPrice: row.price,
+    price: row.price,
+    warehouseBoxes: row.qty,
+    qty: row.qty,
+    outOfStock: row.qty <= 0,
+    updatedAt: now,
+  };
+}
+
+/* ---- Delivery fee / linking URL validation ---- */
+
+export function validateDeliveryFee(raw: number): string {
+  if (!Number.isFinite(raw) || raw < 0 || raw > 500 || Math.round(raw) !== raw) {
+    return 'رسوم التوصيل لازم تكون عدد صحيح من 0 لـ 500 ج.م.';
+  }
+  return '';
+}
+
+const PRIVATE_HOST_RE =
+  /^(localhost|.*\.local|.*\.internal|.*\.lan|.*\.home)$/i;
+
+function isPrivateIpLiteral(host: string): boolean {
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    return (
+      a === 0 || a === 10 || a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  const h = host.toLowerCase();
+  return h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd');
+}
+
+/** Client-side shape check for a pharmacy-system URL before it is even
+ *  stored. This is NOT the SSRF defence: the server-side linking
+ *  endpoint (not built yet) must re-validate with DNS resolution,
+ *  private-range blocking after resolution, redirect refusal, timeout
+ *  and response-size caps — see LINKING_API.md. The browser never
+ *  fetches these URLs. */
+export function validateLinkingUrl(raw: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (value.length > 500) return 'الرابط طويل زيادة.';
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'الرابط مش صالح.';
+  }
+  if (url.protocol !== 'https:') return 'الرابط لازم يبدأ بـ https.';
+  if (url.username || url.password) return 'الرابط ما ينفعش يحتوي اسم مستخدم أو كلمة سر.';
+  if (url.hash) return 'الرابط ما ينفعش يحتوي جزء بعد #.';
+  const host = url.hostname.toLowerCase();
+  if (!host.includes('.') || PRIVATE_HOST_RE.test(host) || isPrivateIpLiteral(host)) {
+    return 'الرابط لازم يكون نطاق عام على الإنترنت، مش عنوان داخلي أو محلي.';
+  }
+  return '';
+}

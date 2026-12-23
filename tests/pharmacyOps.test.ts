@@ -86,6 +86,134 @@ test('App wiring: join/discounts/open-status are Firestore, not localStorage', (
   assert.ok(app.includes('clearDpLocalStorage(localStorage)'));
   assert.ok(app.includes('handleSignOut'));
   // Admin decision is honestly deferred to main Dawaya provisioning.
-  assert.ok(app.includes('الموافقة والتفعيل بيتموا من إدارة دوايا الرئيسي'));
+  assert.ok(app.includes('القرار والتفعيل بيتموا من إدارة دوايا الرئيسي'));
   assert.ok(!app.includes('اتقبلت، وتظهر للعملاء'));
+});
+
+import {
+  matchSheetRows, mergeInventoryEntry, parseInventorySheet, planRxReply,
+  rxUnreadCount, validateDeliveryFee, validateLinkingUrl,
+} from '../src/pharmacyOps.ts';
+
+test('Rx reply is append-only, pharmacy-bound and anti-spam checked on cloud copy', () => {
+  const thread = {
+    pharmacyId: 'ph1',
+    messages: [{ sender: 'patient', text: 'سلام', time: 'x', sentAt: 1000 }],
+  };
+  const plan = planRxReply({
+    thread, expectedPharmacyId: 'ph1', text: ' أهلًا ', now: 5000, messageId: 'm-1',
+  });
+  assert.equal(plan.messages.length, 2);
+  assert.deepEqual(plan.messages[0], thread.messages[0]);
+  assert.deepEqual(plan.messages[1],
+    { id: 'm-1', sender: 'pharmacist', text: 'أهلًا', time: 'الآن', sentAt: 5000 });
+  assert.throws(
+    () => planRxReply({ thread, expectedPharmacyId: 'ph2', text: 'x', now: 5000, messageId: 'm' }),
+    /rx-other-pharmacy/,
+  );
+  const recent = { pharmacyId: 'ph1', messages: [{ sender: 'pharmacist', text: 'x', sentAt: 4000 }] };
+  assert.throws(
+    () => planRxReply({ thread: recent, expectedPharmacyId: 'ph1', text: 'y', now: 5000, messageId: 'm' }),
+    /rx-too-fast/,
+  );
+  assert.throws(
+    () => planRxReply({ thread: null, expectedPharmacyId: 'ph1', text: 'y', now: 5000, messageId: 'm' }),
+    /rx-not-found/,
+  );
+});
+
+test('unread counts patient messages after the pharmacy read stamp', () => {
+  assert.equal(rxUnreadCount({
+    pharmacistReadAt: 2000,
+    messages: [
+      { sender: 'patient', sentAt: 1000 },
+      { sender: 'pharmacist', sentAt: 3000 },
+      { sender: 'patient', sentAt: 4000 },
+      { sender: 'patient', sentAt: 5000 },
+    ],
+  }), 2);
+  assert.equal(rxUnreadCount({ messages: [] }), 0);
+});
+
+test('sheet parsing validates price/qty and caps rows', () => {
+  const ok = parseInventorySheet('الاسم,المادة,السعر,الكمية\nدواء أ,مادة,50,3');
+  assert.equal(ok.error, '');
+  assert.deepEqual(ok.rows, [{ name: 'دواء أ', ingredient: 'مادة', price: 50, qty: 3 }]);
+  assert.notEqual(parseInventorySheet('h\nدواء,مادة,0,3').error, '');
+  assert.notEqual(parseInventorySheet('h\nدواء,مادة,50,-1').error, '');
+  assert.notEqual(parseInventorySheet('h\nدواء,مادة,50,1.5').error, '');
+  assert.notEqual(parseInventorySheet('only-header').error, '');
+});
+
+test('sheet rows match existing inventory only; unmatched are never invented', () => {
+  const rows = [
+    { name: 'دواء أ', ingredient: 'م', price: 10, qty: 2 },
+    { name: 'دواء جديد', ingredient: 'م', price: 10, qty: 2 },
+    { name: 'دواء أ', ingredient: 'م', price: 11, qty: 5 },
+  ];
+  const { matched, unmatched, duplicateMedIds } = matchSheetRows(rows, [{ id: 'med1', name: 'دواء أ' }]);
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].medId, 'med1');
+  assert.equal(unmatched.length, 1);
+  assert.deepEqual(duplicateMedIds, ['med1']);
+});
+
+test('inventory merge preserves fields the sheet does not own', () => {
+  const merged = mergeInventoryEntry(
+    { shelfUnits: 40, costPrice: 30, barcode: '123', rxOnly: true, minShelfBoxes: 4 },
+    { medId: 'med1', name: 'دواء أ', ingredient: '', price: 55, qty: 0 },
+    999,
+  );
+  assert.equal(merged.shelfUnits, 40);
+  assert.equal(merged.costPrice, 30);
+  assert.equal(merged.barcode, '123');
+  assert.equal(merged.rxOnly, true);
+  assert.equal(merged.boxPrice, 55);
+  assert.equal(merged.warehouseBoxes, 0);
+  assert.equal(merged.outOfStock, true);
+});
+
+test('delivery fee and linking URL validation fail closed', () => {
+  assert.equal(validateDeliveryFee(0), '');
+  assert.equal(validateDeliveryFee(500), '');
+  assert.notEqual(validateDeliveryFee(-1), '');
+  assert.notEqual(validateDeliveryFee(501), '');
+  assert.notEqual(validateDeliveryFee(10.5), '');
+  assert.equal(validateLinkingUrl(''), '');
+  assert.equal(validateLinkingUrl('https://pharmacy.example.com/api'), '');
+  for (const bad of [
+    'http://pharmacy.example.com/api',
+    'https://localhost/api',
+    'https://127.0.0.1/api',
+    'https://192.168.1.5/api',
+    'https://10.0.0.5/api',
+    'https://172.16.0.5/api',
+    'https://169.254.169.254/latest/meta-data',
+    'https://user:pass@pharmacy.example.com/api',
+    'https://pharmacy.example.com/api#frag',
+    'https://intranet/api',
+    'not a url',
+  ]) {
+    assert.notEqual(validateLinkingUrl(bad), '', bad);
+  }
+});
+
+test('App wiring: chat/inventory are Firestore, linking test and push are locked', () => {
+  const app = read('src/App.tsx');
+  assert.ok(app.includes("doc(db, 'commerceRxThreads', thread.id)"));
+  assert.ok(app.includes('planRxReply'));
+  assert.ok(app.includes('pharmacistReadAt'));
+  assert.ok(app.includes('mergeInventoryEntry'));
+  assert.ok(app.includes("doc(db, 'commercePharmacyPrivate', pharmacyId)"));
+  // No browser fetch of a pharmacy-entered URL, no local success state.
+  assert.ok(!app.includes('testConnection'));
+  assert.ok(!app.includes('isCspAllowedConnectUrl'));
+  assert.ok(!app.includes("load('dp-"));
+  assert.ok(!app.includes("save('dp-"));
+  assert.ok(!app.includes('اتعمل طلب جديد'));
+  assert.ok(app.includes('إشعارات Push لسه مش مفعّلة'));
+  assert.ok(app.includes('اختبار الاتصال (غير متاح بعد)'));
+  // Join approval locked, not a fake action.
+  assert.ok(app.includes('موافقة وتفعيل — من إدارة دوايا الرئيسي'));
+  assert.ok(!app.includes('toast(\'الموافقة والتفعيل'));
 });

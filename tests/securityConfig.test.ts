@@ -61,6 +61,10 @@ test('APK workflow signs release from secrets, never a committed key', () => {
     assert.ok(workflow.includes(secret), secret);
   }
   assert.ok(workflow.includes('assembleRelease'));
+  // No keystore of any kind is tracked in the repo.
+  assert.throws(() => read('resources/debug.keystore'), /ENOENT/);
+  assert.ok(read('.gitignore').includes('*.keystore'));
+  assert.ok(read('ANDROID_RELEASE_SIGNING.md').includes('اتشال من الريبو'));
   // Fail closed: no debug-signed build/publish path at all. Without the
   // signing secret the workflow errors before building anything.
   assert.ok(!workflow.includes('assembleDebug'));
@@ -94,4 +98,12 @@ test('No SPA soft-404: unknown routes get a real 404, app is noindex', () => {
   const headers = read('public/_headers');
   assert.ok(!headers.startsWith('/*\n  Cache-Control'), 'no global cache rule');
   assert.match(headers, /\/index\.html\n {2}Cache-Control: no-cache/);
+  assert.match(headers, /\/manifest\.webmanifest\n {2}Cache-Control: no-cache/);
+});
+
+test('Firestore cache is memory-only: private data is not persisted on device', () => {
+  const fb = read('src/firebase.ts');
+  assert.ok(fb.includes('memoryLocalCache()'));
+  assert.ok(!fb.includes('persistentLocalCache'));
+  assert.ok(!fb.includes('enableIndexedDbPersistence'));
 });

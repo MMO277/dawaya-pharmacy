@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveStaffRole } from '../src/roleResolution.ts';
 
-const base = { uid: 'u1', email: 'staff@pharmacy.eg' };
+const base = { uid: 'u1', email: 'staff@pharmacy.eg', emailVerified: true };
 
 test('owner comes from roles/{uid}, no hardcoded email needed', () => {
   const r = resolveStaffRole({ ...base, email: 'anyone@example.com', roleDoc: { role: 'owner' } });
@@ -22,9 +22,44 @@ test('pharmacy staff bound by commerceStaffRoles email document', () => {
   assert.deepEqual(r, { role: 'pharmacist', pharmacyId: 'ph-9' });
 });
 
-test('staff document without role but with pharmacyId means pharmacy_owner', () => {
+test('staff document without role but with pharmacyId means least privilege, not owner', () => {
   const r = resolveStaffRole({ ...base, staffDoc: { email: base.email, pharmacyId: 'ph-2' } });
-  assert.deepEqual(r, { role: 'pharmacy_owner', pharmacyId: 'ph-2' });
+  assert.deepEqual(r, { role: 'pharmacy_employee', pharmacyId: 'ph-2' });
+});
+
+test('main-rules spelling employee canonicalizes to pharmacy_employee', () => {
+  const r = resolveStaffRole({ ...base, roleDoc: { role: 'employee', pharmacyId: 'ph-3' } });
+  assert.deepEqual(r, { role: 'pharmacy_employee', pharmacyId: 'ph-3' });
+});
+
+test('chain_owner / regional_manager are not platform admins', () => {
+  assert.equal(resolveStaffRole({ ...base, roleDoc: { role: 'chain_owner' } }).role, 'chain_owner');
+  assert.equal(resolveStaffRole({ ...base, claims: { role: 'regional_manager' } }).role, 'regional_manager');
+});
+
+test('unverified email cannot inherit an email-keyed staff binding', () => {
+  const r = resolveStaffRole({
+    ...base, emailVerified: false,
+    staffDoc: { email: base.email, role: 'pharmacy_owner', pharmacyId: 'ph-2' },
+  });
+  assert.deepEqual(r, { role: '', pharmacyId: '' });
+});
+
+test('staff binding cannot re-point an account bound to another pharmacy', () => {
+  const r = resolveStaffRole({
+    ...base,
+    roleDoc: { role: 'pharmacist', pharmacyId: 'ph-1' },
+    staffDoc: { email: base.email, role: 'pharmacy_owner', pharmacyId: 'ph-2' },
+  });
+  assert.deepEqual(r, { role: '', pharmacyId: '' });
+});
+
+test('deactivated roles document revokes stale claims', () => {
+  const r = resolveStaffRole({
+    ...base, claims: { role: 'pharmacy_owner', pharmacyId: 'ph-1' },
+    roleDoc: { role: 'pharmacy_owner', pharmacyId: 'ph-1', active: false },
+  });
+  assert.deepEqual(r, { role: '', pharmacyId: '' });
 });
 
 test('staff document cannot grant admin/owner (rules do not trust it for that)', () => {

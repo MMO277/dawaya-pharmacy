@@ -19,3 +19,9 @@
 
 /404.html
   Cache-Control: no-cache, no-store, must-revalidate
+
+/manifest.webmanifest
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/brand/*
+  Cache-Control: public, max-age=86400, must-revalidate

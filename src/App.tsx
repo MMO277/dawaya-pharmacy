@@ -23,10 +23,14 @@ import {
 } from './orderDecisions';
 import { unitRulesMirrorPatch } from './unitRules.ts';
 import { resolveStaffRole, ADMIN_ROLES, PHARMACY_ROLES } from './roleResolution';
+import { can, STAFF_ROLE_LABELS } from './permissions';
 import { buildOperatingStatusPatch, shouldApplyRemoteOperatingStatus, type OperatingStatus } from './pharmacyRegistry';
 import {
-  buildJoinApplication, buildPromoDoc, clearDpLocalStorage, isCspAllowedConnectUrl,
-  mapJoinApplication, mapPromo, normalizePromoCode, validateJoinForm, validatePromo,
+  buildJoinApplication, buildPromoDoc, clearDpLocalStorage,
+  mapJoinApplication, mapPromo, matchSheetRows, mergeInventoryEntry,
+  normalizePromoCode, parseInventorySheet, planRxReply, rxUnreadCount,
+  validateChatText, validateDeliveryFee, validateJoinForm, validateLinkingUrl,
+  validatePromo,
   PROMO_MAX_PCT, type DiscountView, type JoinReqView,
 } from './pharmacyOps';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
@@ -60,15 +64,15 @@ interface OrderLine {
   alternative?: { medId: string; name: string; price?: number };
 }
 interface Order {
-  id: string; customer: string; phone: string; area: string; distanceKm: number;
-  lines: OrderLine[]; status: OrderStatus; createdAt: string; minutesLeft: number;
+  id: string; customer: string; phone: string;
+  lines: OrderLine[]; status: OrderStatus; createdAt: string; createdAtMs: number;
   rx?: boolean; idCard?: boolean; verified?: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string; returnReason?: string; deducted?: boolean;
   rating?: number; discount?: string;
   payment?: OrderPayment; total?: number; remoteStatus?: string;
 }
 interface Msg { from: 'customer' | 'pharmacy' | 'admin'; text: string; time: string; rx?: boolean }
-interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; messages: Msg[] }
+interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; rxImage: string; messages: Msg[] }
 type Discount = DiscountView;
 type JoinReq = JoinReqView;
 
@@ -81,35 +85,30 @@ const seedThreads: any[] = [];
 const loyal: {name:string;orders:number;spend:number;last:string}[] = [];
 
 const linkMethods = [
-  { id: 'api', name: 'API + Webhook مباشر', speed: 'لحظي', need: 'سيستم صيدلية حديث بيدعم API', desc: 'الطلب يوصل لحظيًا، والخصم عند القبول يتبعت لسيستم الصيدلية، وأي بيع عندهم يحدّث الكمية عندنا.' },
-  { id: 'agent', name: 'برنامج وسيط على كمبيوتر الصيدلية', speed: 'كل دقائق', need: 'تثبيت برنامج صغير وقراءة قاعدة بياناتهم المحلية', desc: 'للأنظمة القديمة اللي مفيهاش API: الوسيط يزامن الجرد والطلبات رايح جاي.' },
-  { id: 'files', name: 'ملفات جرد دورية تلقائية', speed: 'كل ساعة/يوم', need: 'تصدير ملف من سيستمهم في مجلد/رابط ثابت', desc: 'نقرأ الملف دوريًا ونحدّث الأسعار والكميات.' },
+  { id: 'api', name: 'API + Webhook مباشر', speed: 'غير مفعّل بعد', need: 'سيستم صيدلية حديث بيدعم API', desc: 'الهدف إن الطلب يوصل لحظيًا والخصم يتبعت لسيستم الصيدلية — المزامنة دي لسه مش مفعّلة، والإعدادات هنا تجهيز بس.' },
+  { id: 'agent', name: 'برنامج وسيط على كمبيوتر الصيدلية', speed: 'غير متاح بعد', need: 'تثبيت برنامج صغير وقراءة قاعدة بياناتهم المحلية', desc: 'للأنظمة القديمة اللي مفيهاش API — الوسيط لسه مش متاح، فالطريقة دي مقفولة دلوقتي.' },
+  { id: 'files', name: 'ملفات جرد دورية تلقائية', speed: 'غير متاح بعد', need: 'تصدير ملف من سيستمهم في مجلد/رابط ثابت', desc: 'قراءة دورية تلقائية لسه مش متاحة — الشيت اليدوي من تبويب المخزون هو الشغال دلوقتي.' },
   { id: 'excel', name: 'شيت Excel يدوي ذكي', speed: 'عند الرفع', need: 'الصيدلي يرفع الشيت', desc: 'الموقع يقرأ الشيت لوحده ويعرض معاينة قبل تطبيق الأسعار والكميات.' },
   { id: 'manual', name: 'إدخال يدوي', speed: 'يدوي', need: 'تعديل من التطبيق', desc: 'آخر حل لو مفيش أي ربط: الكميات والأسعار تتعدل من هنا.' },
 ];
 
 const statusLabel: Record<OrderStatus, string> = ORDER_STATUS_LABEL;
 
-let localPersistEnabled = true;
-function load<T>(key: string, fallback: T): T {
-  try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback; } catch { return fallback; }
-}
-function save(key: string, value: unknown) {
-  if (!localPersistEnabled) return;
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
-}
+// No dp-* local persistence at all: logo/retention/linking/prices/
+// waitlist used to resurrect a previous pharmacy's state on a shared
+// device before auth resolved. Everything operational is Firestore;
+// anything not yet backed by Firestore is locked/unavailable in the UI
+// instead of saved locally with a success message.
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 const egp = (n: number) => `${n.toLocaleString('ar-EG')} ج.م`;
-const eta = (km: number) => `${Math.round(15 + km * 6)}–${Math.round(25 + km * 7)} دقيقة`;
 
 // Sign out of BOTH layers: web Firebase session and native Google/Firebase
 // session. Signing out of web only left a stale native session, so the next
 // sign-in failed with a generic error. Every dp-* local key is cleared too:
 // logo, linking URLs/key suffix, waitlist, retention etc. belong to the
 // pharmacy that just signed out and must never surface for the next account
-// on a shared device. The persist guard stops save-effects from recreating
-// dp-* keys while the signed-out state resets render.
+// on a shared device (legacy keys from older builds).
 async function signOutEverywhere() {
-  localPersistEnabled = false;
   try { if (Capacitor.isNativePlatform()) await FirebaseAuthentication.signOut(); } catch { /* ignore */ }
   await signOut(auth).catch(() => {});
   try { clearDpLocalStorage(localStorage); } catch { /* ignore */ }
@@ -138,14 +137,25 @@ export default function App() {
   const [prep, setPrep] = useState(20);
   const [notice, setNotice] = useState('');
   const [showNotifs, setShowNotifs] = useState(false);
-  const [pharmacyLogo, setPharmacyLogo] = useState<string>(() => load('dp-logo', ''));
-  const [retention, setRetention] = useState<12 | 24>(() => load('dp-retention', 24));
-  const [linkMethod, setLinkMethod] = useState(() => load('dp-link', 'excel'));
-  const [pricesUploaded, setPricesUploaded] = useState(() => load('dp-prices', false));
+  const [staffRole, setStaffRole] = useState('');
+  const [deliveryFee, setDeliveryFee] = useState<number | null>(null);
   const [pharmacyId, setPharmacyId] = useState('');
   const [syncError, setSyncError] = useState('');
+  const [online, setOnline] = useState(() => !isOffline());
+  const [fromCache, setFromCache] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState(0);
+  // Prices are "uploaded" exactly when Firestore inventory exists —
+  // never a local flag that can claim prices the cloud does not have.
+  const pricesUploaded = items.length > 0;
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
   useEffect(() => {
     // Only consume a redirect result when this tab actually started a
     // redirect sign-in. Running it on every load showed its rejection
@@ -164,8 +174,7 @@ export default function App() {
     }
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
-      if (!u) { setAuthLoading(false); setRole('guest'); setPharmacyId(''); return; }
-      localPersistEnabled = true;
+      if (!u) { setAuthLoading(false); setRole('guest'); setPharmacyId(''); setStaffRole(''); return; }
       try {
         const email = (u.email || '').trim().toLowerCase();
         const token = await u.getIdTokenResult(true).catch(() => u.getIdTokenResult().catch(() => null));
@@ -180,15 +189,20 @@ export default function App() {
         const { role: r, pharmacyId } = resolveStaffRole({
           uid: u.uid,
           email,
+          emailVerified: u.emailVerified === true,
           claims: token?.claims || {},
           roleDoc: roleSnap?.exists() ? (roleSnap.data() as any) : null,
           staffDoc: staffSnap?.exists() ? (staffSnap.data() as any) : null,
         });
-        setPharmacyId(pharmacyId);
-        if (ADMIN_ROLES.includes(r)) { setRole('owner'); setTab('admin'); }
-        else if (PHARMACY_ROLES.includes(r) || pharmacyId) { setRole('pharmacy'); setTab('orders'); }
-        else { setRole('applicant'); }
-      } catch (e: any) { setAuthError(authErrMsg(e)); setRole('applicant'); }
+        setStaffRole(r);
+        // Platform admin alone gets no pharmacy binding here: admin must
+        // not read a pharmacy's orders/chat/Rx/inventory/payment data.
+        // A pharmacy dashboard needs an explicit pharmacy role AND its
+        // pharmacyId — a bare pharmacyId no longer grants access.
+        if (ADMIN_ROLES.includes(r)) { setPharmacyId(''); setRole('owner'); setTab('admin'); }
+        else if (PHARMACY_ROLES.includes(r) && pharmacyId) { setPharmacyId(pharmacyId); setRole('pharmacy'); setTab('orders'); }
+        else { setPharmacyId(''); setRole('applicant'); }
+      } catch (e: any) { setAuthError(authErrMsg(e)); setStaffRole(''); setPharmacyId(''); setRole('applicant'); }
       setAuthLoading(false);
     });
     return unsub;
@@ -197,7 +211,13 @@ export default function App() {
 
   // Live Firestore wiring — same collections as main Dawaya.
   useEffect(() => {
-    if (!user || (role !== 'pharmacy' && role !== 'owner')) return;
+    // Identity/tenant changed: never show the previous pharmacy's (or a
+    // downgraded role's) data while new listeners load.
+    setItems([]); setOrders([]); setThreads([]); setDiscounts([]);
+    setOpenStateKnown(false); setPharmacyName(''); setDeliveryFee(null);
+    setFromCache(false);
+    if (!user || (role !== 'pharmacy' && role !== 'owner')) { setJoins([]); return; }
+    const isPharmacy = role === 'pharmacy' && !!pharmacyId;
     const mapLine = (l: any): OrderLine => ({
       itemId: l.medId || l.medName, name: l.medName || '', qty: Number(l.qty || 0), price: Number(l.unitPrice || 0),
       unit: l.unit || 'box', ingredient: l.ingredient || l.activeIngredient || '',
@@ -208,21 +228,29 @@ export default function App() {
             price: Number(l.alternativePrice ?? l.alternative?.price ?? l.alternative?.unitPrice ?? 0) || undefined }
         : undefined,
     });
-    const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '', area: d.pharmacyName || '', distanceKm: 0,
+    const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '',
       lines: (d.items || []).map(mapLine),
-      status: mapRemoteOrderStatus(String(d.status || 'pending')), createdAt: d.time || '', minutesLeft: 4, rating: d.rating?.stars,
+      status: mapRemoteOrderStatus(String(d.status || 'pending')), createdAt: d.time || '',
+      createdAtMs: Number(d.createdAt || d.updatedAt || 0), rating: d.rating?.stars,
       rejectionReason: d.rejectionReason || d.cancelReason || '', returnReason: d.returnReason || '', deducted: d.deducted === true,
       payment: orderPaymentOf(d), total: typeof d.total === 'number' ? d.total : undefined,
       remoteStatus: String(d.status || 'pending') });
-    const onErr = (e: any) => setSyncError('تعذر مزامنة بيانات الصيدلية من Firestore: ' + String(e?.code || e?.message || e));
+    const onErr = (e: any) => {
+      setFromCache(true);
+      setSyncError('تعذر مزامنة بيانات الصيدلية من Firestore، واللي ظاهر ممكن يكون قديم: ' + String(e?.code || e?.message || e));
+    };
+    const noteSnapshot = (snap: any) => {
+      const cached = Boolean(snap?.metadata?.fromCache);
+      setFromCache(cached);
+      if (!cached) { setLastSyncAt(Date.now()); setSyncError(''); }
+    };
     // Bounded, pharmacy-scoped listeners only (see listenerBounds.ts):
     // everything still active + the last 180 days, each capped. Owner/admin
     // get no whole-collection order/Rx listener (private chat/Rx privacy;
     // rules deny it too) — without a pharmacyId there is nothing to listen to.
     const listenerUnsubs: Array<() => void> = [];
     let listenersDisposed = false;
-    if (!pharmacyId) { setOrders([]); setThreads([]); }
-    if (pharmacyId) {
+    if (isPharmacy) {
       const cutoff = listenerWindowCutoff(Date.now());
       const orderSets = new Map<string, Map<string, any>>();
       const rxSets = new Map<string, Map<string, any>>();
@@ -234,7 +262,10 @@ export default function App() {
       const publishRx = () => setThreads(
         unionListenerDocs(rxSets.values())
           .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
-          .map((d: any) => ({ id: d.id, customer: d.patientName || 'عميل دوايا', orderId: d.id, unread: d.status === 'waiting_pharmacist' ? 1 : 0, rx: true,
+          .map((d: any) => ({ id: d.id, customer: d.patientName || 'عميل دوايا', orderId: d.id,
+            unread: rxUnreadCount(d), rx: true, status: String(d.status || ''),
+            rxImage: typeof d.prescriptionImageUrl === 'string' && d.prescriptionImageUrl.startsWith('data:image/')
+              ? d.prescriptionImageUrl : '',
             messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }))
       );
       const attach = (
@@ -244,6 +275,7 @@ export default function App() {
         if (listenersDisposed) return;
         listenerUnsubs.push(onSnapshot(qRef, (snap: any) => {
           if (listenersDisposed) return;
+          noteSnapshot(snap);
           const set = new Map<string, any>();
           snap.docs.forEach((x: any) => set.set(x.id, { id: x.id, ...x.data() }));
           sets.set(key, set);
@@ -290,6 +322,7 @@ export default function App() {
       const signature = JSON.stringify([publicUnitRules, privateUnitRules]);
       if (signature === mirrorChecked) return;
       mirrorChecked = signature;
+      if (!can(staffRole, 'editInventoryPrices') || isOffline()) return;
       const patch = unitRulesMirrorPatch(publicUnitRules, privateUnitRules);
       if (patch) {
         void setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId),
@@ -297,37 +330,43 @@ export default function App() {
       }
     };
     let unsubInv = () => {};
-    if (pharmacyId) unsubInv = onSnapshot(doc(db, 'commercePharmacyPrivate', pharmacyId), (snap) => {
+    if (isPharmacy) unsubInv = onSnapshot(doc(db, 'commercePharmacyPrivate', pharmacyId), (snap) => {
+      noteSnapshot(snap);
       privateUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
       maybeRepairUnitRulesMirror();
       const inv: any = snap.data()?.inventories || {};
       const list: Item[] = Object.entries(inv).map(([medId, v]: any) => ({ id: medId, name: v.medName || medId, ingredient: v.ingredient || '', price: Number(v.boxPrice || v.price || 0),
         qty: Number(v.warehouseBoxes ?? v.qty ?? 0), barcode: v.barcode || '', rxOnly: !!v.rxOnly, lowAt: Number(v.minShelfBoxes ?? 3) }));
-      if (list.length) { setItems(list); setPricesUploaded(true); }
+      // Empty/missing inventory clears the list: stale items/prices from
+      // an earlier snapshot must not keep selling.
+      setItems(list);
     }, onErr);
     // P1: operating status is registry data, not device data. It lives on
     // commercePharmacies/{canonicalId} so the patient app and every device
     // of the pharmacy see the same open/busy/closed state. Until the first
     // snapshot lands the UI says it is loading instead of guessing.
     let unsubProfile = () => {};
-    if (pharmacyId) unsubProfile = onSnapshot(doc(db, 'commercePharmacies', pharmacyId), (snap) => {
+    if (isPharmacy) unsubProfile = onSnapshot(doc(db, 'commercePharmacies', pharmacyId), (snap) => {
+      noteSnapshot(snap);
       publicUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
       maybeRepairUnitRulesMirror();
       const remote = shouldApplyRemoteOperatingStatus(snap.data() as any, openStateChangedAt.current);
       if (remote) setOpenState(remote);
-      setOpenStateKnown(true);
+      // Unknown until a real registry document with a status arrives.
+      setOpenStateKnown(snap.exists() && Boolean(remote || (snap.data() as any)?.operatingStatus));
       const prepRemote = Number((snap.data() as any)?.prepMinutes);
       if (Number.isFinite(prepRemote) && prepRemote > 0) setPrep(prepRemote);
-      const nameRemote = String((snap.data() as any)?.nameAr || (snap.data() as any)?.name || (snap.data() as any)?.pharmacyName || '');
-      if (nameRemote) setPharmacyName(nameRemote);
+      const feeRemote = (snap.data() as any)?.deliveryFee;
+      setDeliveryFee(typeof feeRemote === 'number' && Number.isFinite(feeRemote) ? feeRemote : null);
+      setPharmacyName(String((snap.data() as any)?.nameAr || (snap.data() as any)?.name || (snap.data() as any)?.pharmacyName || ''));
     }, onErr);
     // Discount codes: commercePromos scoped to this pharmacy (the same
     // documents main Dawaya checkout reads). No local copy.
     let unsubPromos = () => {};
-    if (pharmacyId) unsubPromos = onSnapshot(
+    if (isPharmacy && can(staffRole, 'manageDiscounts')) unsubPromos = onSnapshot(
       query(collection(db, 'commercePromos'), where('scope', '==', pharmacyId), limit(100)),
-      (snap) => setDiscounts(snap.docs.map((d) => mapPromo(d.id, d.data()))
-        .sort((a, b) => a.code.localeCompare(b.code))),
+      (snap) => { noteSnapshot(snap); setDiscounts(snap.docs.map((d) => mapPromo(d.id, d.data()))
+        .sort((a, b) => a.code.localeCompare(b.code))); },
       onErr,
     );
     else setDiscounts([]);
@@ -343,21 +382,12 @@ export default function App() {
     );
     else setJoins([]);
     return () => { unsubOrders(); unsubRx(); unsubInv(); unsubProfile(); unsubPromos(); unsubJoins(); };
-  }, [user, role, pharmacyId]);
+  }, [user, role, pharmacyId, staffRole]);
   useEffect(() => {
-    // One-time cleanup of copies older builds persisted locally (private
-    // orders/Rx, inventory, discounts, joins, operating status). All of
-    // these are Firestore-sourced now.
-    try {
-      for (const k of ['dp-orders', 'dp-threads', 'dp-orders-v3', 'dp-threads-v3',
-        'dp-items', 'dp-items-v3', 'dp-discounts', 'dp-discounts-v3',
-        'dp-joins', 'dp-joins-v3', 'dp-open']) localStorage.removeItem(k);
-    } catch { /* ignore */ }
+    // Legacy cleanup: older builds persisted dp-* state locally. It is
+    // never read now; delete it so it cannot leak to the next account.
+    try { clearDpLocalStorage(localStorage); } catch { /* ignore */ }
   }, []);
-  useEffect(() => { save('dp-logo', pharmacyLogo); }, [pharmacyLogo]);
-  useEffect(() => { save('dp-retention', retention); }, [retention]);
-  useEffect(() => { save('dp-link', linkMethod); }, [linkMethod]);
-  useEffect(() => { save('dp-prices', pricesUploaded); }, [pricesUploaded]);
 
   const unread = threads.reduce((a, t) => a + t.unread, 0);
   const lowItems = items.filter((i) => i.qty <= i.lowAt);
@@ -365,6 +395,8 @@ export default function App() {
   // Cloud-first: the UI flips only after Firestore confirms, and a failure
   // is shown honestly instead of claiming the pharmacy state changed.
   const updateOpenState = async (next: OperatingStatus) => {
+    if (!can(staffRole, 'manageOperating')) { toast('تغيير حالة التشغيل للمالك/المدير/الصيدلي بس.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فحالة التشغيل ما اتغيرتش.'); return; }
     if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فحالة التشغيل مش هتتزامن.'); return; }
     try {
       const patch = buildOperatingStatusPatch(next, prep, Date.now());
@@ -380,6 +412,8 @@ export default function App() {
   // Prep time is registry data too: saved to the same document on blur,
   // never claimed saved while it only sits in local state.
   const savePrep = async () => {
+    if (!can(staffRole, 'manageOperating')) { toast('وقت التجهيز للمالك/المدير/الصيدلي بس، وما اتحفظش.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فوقت التجهيز ما اتحفظش.'); return; }
     if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فوقت التجهيز مش هيتزامن.'); return; }
     try {
       await setDoc(doc(db, 'commercePharmacies', pharmacyId),
@@ -390,16 +424,34 @@ export default function App() {
       toast('تعذر حفظ وقت التجهيز في السحابة. ' + String(e?.code || e?.message || ''));
     }
   };
+  // Delivery fee is real registry data (commercePharmacies.deliveryFee,
+  // read by main Dawaya checkout unless a platform override is set).
+  const saveDeliveryFee = async (fee: number) => {
+    if (!can(staffRole, 'manageDeliveryFee')) { toast('رسوم التوصيل للمالك/المدير بس، وما اتحفظتش.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فرسوم التوصيل ما اتحفظتش.'); return; }
+    if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فرسوم التوصيل مش هتتزامن.'); return; }
+    const invalid = validateDeliveryFee(fee);
+    if (invalid) { toast(invalid); return; }
+    try {
+      await setDoc(doc(db, 'commercePharmacies', pharmacyId),
+        { deliveryFee: fee, updatedAt: Date.now() },
+        { mergeFields: ['deliveryFee', 'updatedAt'] });
+      setDeliveryFee(fee);
+      toast('اتحفظت رسوم التوصيل وباينة للعميل، إلا لو الإدارة مفعّلة رسوم موحّدة لكل الصيدليات.');
+    } catch (e: any) {
+      toast('تعذر حفظ رسوم التوصيل في السحابة، وما اتغيرتش. ' + String(e?.code || e?.message || ''));
+    }
+  };
   // Logout: clear dp-* storage (in signOutEverywhere) AND every in-memory
   // trace of this account, so the next sign-in on this device starts clean.
   const handleSignOut = async () => {
     setItems([]); setOrders([]); setThreads([]); setDiscounts([]); setJoins([]);
     setOpenState('open'); setOpenStateKnown(false); openStateChangedAt.current = 0;
-    setPharmacyLogo(''); setRetention(24); setLinkMethod('excel');
-    setPricesUploaded(false); setPharmacyId(''); setPharmacyName('');
+    setStaffRole(''); setDeliveryFee(null); setFromCache(false); setLastSyncAt(0);
+    setPharmacyId(''); setPharmacyName('');
     setSyncError(''); setPrep(20); setTab('orders'); setShowNotifs(false);
     await signOutEverywhere();
-    setAuthError(''); setRole('guest');
+    setAuthError(''); setStaffRole(''); setRole('guest');
   };
 
   if (splash) return (
@@ -414,25 +466,26 @@ export default function App() {
   if (role === 'guest') return <Login authError={authError} setAuthError={setAuthError} />;
   if (role === 'applicant') return <JoinFlow user={user} onBack={() => void handleSignOut()} toast={toast} notice={notice} />;
 
-  const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new' || o.status === 'seen').length },
-    { id: 'messages', label: 'الرسائل والروشتات', badge: unread },
-    { id: 'inventory', label: 'المخزون' },
-    { id: 'discount', label: 'الخصم' },
-    { id: 'reports', label: 'تقارير' },
-    { id: 'account', label: 'الحساب' },
-    ...(role === 'owner' ? [{ id: 'admin' as Tab, label: 'الإدارة العليا', badge: joins.filter((j) => j.state === 'pending').length }] : []),
+  const allTabs: { id: Tab; label: string; badge?: number; show: boolean }[] = [
+    { id: 'orders', label: 'الطلبات', badge: orders.filter((o) => o.status === 'new' || o.status === 'seen').length, show: can(staffRole, 'viewOrders') },
+    { id: 'messages', label: 'الرسائل والروشتات', badge: unread, show: can(staffRole, 'viewChat') },
+    { id: 'inventory', label: 'المخزون', show: can(staffRole, 'viewInventory') },
+    { id: 'discount', label: 'الخصم', show: can(staffRole, 'manageDiscounts') },
+    { id: 'reports', label: 'تقارير', show: can(staffRole, 'viewReports') },
+    { id: 'account', label: 'الحساب', show: true },
+    { id: 'admin', label: 'الإدارة العليا', badge: joins.filter((j) => j.state === 'pending').length, show: role === 'owner' },
   ];
+  const tabs = allTabs.filter((t) => t.show);
+  const activeTab: Tab = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id || 'account');
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">
           <img src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
-          {pharmacyLogo && <img className="ph-logo" src={pharmacyLogo} alt="لوجو الصيدلية" />}
           <div>
             <strong>دوايا <span className="word-pill">صيدليات</span></strong>
-            <small>{user?.displayName || 'مصطفى محمد'}</small>
+            <small>{[user?.displayName, STAFF_ROLE_LABELS[staffRole], pharmacyName].filter(Boolean).join(' · ') || 'حساب الصيدلية'}</small>
           </div>
         </div>
         <div className="top-actions">
@@ -441,20 +494,28 @@ export default function App() {
               <em>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length + unread + lowItems.length}</em>}
           </button>
           {role === 'owner' && <button className="admin-pill" onClick={() => setTab(tab === 'admin' ? 'orders' : 'admin')}>{tab === 'admin' ? 'رجوع' : <><UnslopIcon name="lock" size={15} /> إدارة دوايا</>}</button>}
-          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'M').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={() => void handleSignOut()}>خروج</button>
+          <span className="avatar-m" aria-hidden="true">{(user?.displayName || 'د').trim().charAt(0).toUpperCase()}</span><button className="ghost" onClick={() => void handleSignOut()}>خروج</button>
         </div>
       </header>
 
       
-      <button className="open-bar" disabled={!openStateKnown && !!pharmacyId} onClick={() => void updateOpenState(openState === 'open' ? 'closed' : 'open')}><span className={openStateKnown && openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />{!pharmacyId ? 'حسابك مش مربوط بصيدلية' : !openStateKnown ? 'بنحمّل حالة التشغيل…' : openState === 'open' ? 'مفتوحة — بيستقبل طلبات' : openState === 'busy' ? 'مشغولة — وقت تجهيز أطول' : 'مغلقة مؤقتًا'}</button>
+      {role === 'pharmacy' && <button className="open-bar" disabled={(!openStateKnown && !!pharmacyId) || !can(staffRole, 'manageOperating') || !online} onClick={() => void updateOpenState(openState === 'open' ? 'closed' : 'open')}><span className={openStateKnown && openState !== 'closed' ? 'pulse-dot' : 'pulse-dot off'} />{!pharmacyId ? 'حسابك مش مربوط بصيدلية' : !openStateKnown ? 'بنحمّل حالة التشغيل…' : openState === 'open' ? 'مفتوحة — بيستقبل طلبات' : openState === 'busy' ? 'مشغولة — وقت تجهيز أطول' : 'مغلقة مؤقتًا'}</button>}
       {notice && <div className="toast" role="status">{notice}</div>}
+      {(!online || fromCache) && role === 'pharmacy' && (
+        <div className="auth-error" role="alert">
+          {!online
+            ? 'مفيش اتصال دلوقتي — اللي ظاهر آخر بيانات وصلت، والإجراءات مقفولة لحد ما النت يرجع عشان مفيش حاجة تتحفظ وهميًا.'
+            : 'البيانات الظاهرة ممكن تكون قديمة (لسه ما اتزامنتش مع السحابة) — استنى لحظة قبل أي قرار.'}
+          {lastSyncAt > 0 && <> آخر مزامنة ناجحة: {new Date(lastSyncAt).toLocaleTimeString('ar-EG')}.</>}
+        </div>
+      )}
       {syncError && <div className="auth-error" role="alert">{syncError}</div>}
 
       {showNotifs && (
         <section className="notif-panel card">
           <div className="row between"><h2>التنبيهات</h2><button className="ghost" onClick={() => setShowNotifs(false)}>إغلاق</button></div>
           <ul>
-            {orders.filter((o) => o.status === 'new' || o.status === 'seen').map((o) => <li key={o.id}>طلب جديد {o.id} من {o.customer} — فاضل {o.minutesLeft} دقائق للقبول قبل التحويل التلقائي.</li>)}
+            {orders.filter((o) => o.status === 'new' || o.status === 'seen').map((o) => <li key={o.id}>طلب جديد {o.id} من {o.customer} — مستني قرار الصيدلية.</li>)}
             {threads.filter((t) => t.unread).map((t) => <li key={t.id}>{t.unread} رسالة جديدة من {t.customer} ({t.orderId}).</li>)}
             {lowItems.map((i) => <li key={i.id}>صنف قرب يخلص: {i.name} — فاضل {i.qty}.</li>)}
             {!orders.some((o) => o.status === 'new' || o.status === 'seen') && !unread && !lowItems.length && <li>مفيش تنبيهات جديدة.</li>}
@@ -464,30 +525,31 @@ export default function App() {
 
       <nav className="tabs" aria-label="أقسام التطبيق">
         {tabs.map((t) => (
-          <button key={t.id} className={tab === t.id ? 'active' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
+          <button key={t.id} className={activeTab === t.id ? 'active' : ''} aria-current={activeTab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
             {t.label}{!!t.badge && <em>{t.badge}</em>}
           </button>
         ))}
       </nav>
 
       <main className="content">
-        {tab === 'orders' && <Orders orders={orders} items={items} pharmacyId={pharmacyId} openState={openState} openStateKnown={openStateKnown} setOpenState={(v: OperatingStatus) => void updateOpenState(v)} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
-        {tab === 'messages' && <Messages threads={threads} setThreads={setThreads} retention={retention} toast={toast} orders={orders} setOrders={setOrders} />}
-        {tab === 'inventory' && <Inventory items={items} setItems={setItems} toast={toast} pricesUploaded={pricesUploaded} setPricesUploaded={setPricesUploaded} />}
-        {tab === 'discount' && <Discounts discounts={discounts} pharmacyId={pharmacyId} pharmacyName={pharmacyName} toast={toast} />}
-        {tab === 'reports' && <Reports orders={orders} items={items} />}
-        {tab === 'account' && (
+        {activeTab === 'orders' && <Orders orders={orders} items={items} pharmacyId={pharmacyId} staffRole={staffRole} openState={openState} openStateKnown={openStateKnown} setOpenState={(v: OperatingStatus) => void updateOpenState(v)} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
+        {activeTab === 'messages' && <Messages threads={threads} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} />}
+        {activeTab === 'inventory' && <Inventory items={items} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} pricesUploaded={pricesUploaded} />}
+        {activeTab === 'discount' && <Discounts discounts={discounts} pharmacyId={pharmacyId} pharmacyName={pharmacyName} staffRole={staffRole} toast={toast} />}
+        {activeTab === 'reports' && <Reports orders={orders} items={items} />}
+        {activeTab === 'account' && (
           <Account
-            logo={pharmacyLogo} setLogo={setPharmacyLogo} retention={retention} setRetention={setRetention}
-            linkMethod={linkMethod} setLinkMethod={setLinkMethod} prep={prep} setPrep={setPrep} savePrep={() => void savePrep()} toast={toast} pharmacyId={pharmacyId}
+            staffRole={staffRole} prep={prep} setPrep={setPrep} savePrep={() => void savePrep()}
+            deliveryFee={deliveryFee} saveDeliveryFee={(fee: number) => void saveDeliveryFee(fee)}
+            toast={toast} pharmacyId={pharmacyId}
           />
         )}
-        {tab === 'admin' && role === 'owner' && <Admin joins={joins} orders={orders} toast={toast} />}
+        {activeTab === 'admin' && role === 'owner' && <Admin joins={joins} />}
       </main>
 
       <nav className="bottom-nav" aria-label="تنقل سفلي">
         {tabs.slice(0, 6).map((t) => (
-          <button key={t.id} className={tab === t.id ? 'active' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
+          <button key={t.id} className={activeTab === t.id ? 'active' : ''} aria-current={activeTab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
             <span className="nav-icon"><UnslopIcon name={{orders:'clipboard',messages:'chat',inventory:'package',discount:'tag',reports:'chart',account:'user',admin:'shield'}[t.id]} size={20} /></span>
             <span>{{orders:'الطلبات',messages:'الرسائل',inventory:'المخزون',discount:'الخصم',reports:'تقارير',account:'الحساب',admin:'الإدارة'}[t.id]}</span>{!!t.badge && <em>{t.badge}</em>}
           </button>
@@ -547,9 +609,9 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           <button className="google-btn" disabled={busy} onClick={google}>
             <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'} <span aria-hidden="true">←</span>
           </button>
-          <p className="login-note">نسخة 2026-12-16-1835 • </p><p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
+          <p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
           <div className="login-features">
-            <div><UnslopIcon name="bell" size={20} /><b>تنبيه فوري بكل طلب</b></div>
+            <div><UnslopIcon name="bell" size={20} /><b>تنبيهات جوه التطبيق</b></div>
             <div><UnslopIcon name="chat" size={20} /><b>شات وروشتات وبدائل</b></div>
             <div><UnslopIcon name="shield" size={20} /><b>موافقة الإدارة بس</b></div>
           </div>
@@ -560,7 +622,7 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           <div className="phone-order"><div className="row between"><b>طلب جديد — مستني قرارك</b><span className="pill warn">دلوقتي</span></div>
           <p>معاه روشتة · الدفع بالوسيلة اللي صيدليتك مفعّلاها</p><div className="phone-progress"><i /></div>
           <div className="row"><button className="primary grow">اقبل وابدأ التجهيز</button><button className="danger-btn">ارفض</button></div></div>
-          <p className="phone-chat">العميل بيكلمك جوه الطلب نفسه، والبديل والتسعير بيوصلوه على طول.</p>
+          <p className="phone-chat">العميل بيكلمك في محادثة الروشتة، والبديل والتسعير بيوصلوه على طول.</p>
           <small className="phone-caption">معاينة حية لشكل الداشبورد بعد تسجيل الدخول</small>
           <span className="float-chip chip-a"><UnslopIcon name="bell" size={15} /> طلب جديد وصل صيدليتك</span>
           <span className="float-chip chip-b"><UnslopIcon name="check" size={15} /> الروشتة اتسعّرت واتبعتت للعميل</span>
@@ -702,15 +764,19 @@ function JoinFlow({ onBack, toast, notice, user }: { onBack: () => void; toast: 
 
 /* Public catalogue for alternative search: fetched once, cached in
  * memory, results capped. Inventory candidates always come first. */
-let catalogueCache: Promise<CatalogueEntry[]> | null = null;
+let catalogueCache: { at: number; promise: Promise<CatalogueEntry[]> } | null = null;
+const CATALOGUE_TTL_MS = 15 * 60 * 1000;
 function loadCatalogue(): Promise<CatalogueEntry[]> {
-  if (!catalogueCache) {
-    catalogueCache = fetch('https://dawaya.online/data/dawaya_medicines_search_index.json')
+  // Short TTL: a session-long cache could offer a withdrawn/renamed
+  // medicine as an alternative hours later.
+  if (!catalogueCache || Date.now() - catalogueCache.at > CATALOGUE_TTL_MS) {
+    const promise = fetch('https://dawaya.online/data/dawaya_medicines_search_index.json')
       .then((r) => (r.ok ? r.json() : []))
       .then((raw) => parseCatalogue(raw))
       .catch(() => { catalogueCache = null; return [] as CatalogueEntry[]; });
+    catalogueCache = { at: Date.now(), promise };
   }
-  return catalogueCache;
+  return catalogueCache.promise;
 }
 
 function AlternativeSearch({ line, items, selected, onSelect }: {
@@ -852,8 +918,8 @@ function ReasonSheet({ kind, order, busy, onClose, onConfirm }: {
   );
 }
 
-function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, toast, goMessages, pharmacyId }: {
-  orders: Order[]; items: Item[]; pharmacyId?: string;
+function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, toast, goMessages, pharmacyId, staffRole }: {
+  orders: Order[]; items: Item[]; pharmacyId?: string; staffRole: string;
   openState: string; openStateKnown: boolean; setOpenState: (s: 'open'|'busy'|'closed') => void; prep: number; toast: (m: string) => void; goMessages: () => void;
 }) {
   const total = (o: Order) => o.lines.reduce((a, l) => a + l.price * l.qty, 0);
@@ -894,17 +960,17 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
     const error = validateLineChoices(o.lines, picked);
     if (error) return toast(error);
     const { decisions } = buildDecisionPayload(o.lines, picked);
-    await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions }));
+    await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions, staffRole }));
   };
 
   const progress = (o: Order, status: 'preparing' | 'delivery' | 'delivered') =>
-    run(o, () => runOrderAction(o.id, status, pharmacyId || ''));
+    run(o, () => runOrderAction(o.id, status, pharmacyId || '', { staffRole }));
 
   const confirmReason = async (reason: string) => {
     if (!reasonSheet) return;
     const { kind, order } = reasonSheet;
     const action = kind === 'reject' ? 'rejected' : kind;
-    const ok = await run(order, () => runOrderAction(order.id, action, pharmacyId || '', { reason }));
+    const ok = await run(order, () => runOrderAction(order.id, action, pharmacyId || '', { reason, staffRole }));
     if (ok) setReasonSheet(null);
   };
 
@@ -917,21 +983,21 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
 
       </div>
       <div className="kpis">
-        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length}</strong><span>طلبات جديدة مستنية</span><small>مفيش حاجة مستنية</small></div>
-        <div><i className="kpi-icon"><UnslopIcon name="clipboard" size={20} /></i><strong>{orders.length}</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div>
-        <div><i className="kpi-icon"><UnslopIcon name="chart" size={20} /></i><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>إيراد النهاردة</span><small>0 طلب اتسلم</small></div>
-        <div><i className="kpi-icon"><UnslopIcon name="calc" size={20} /></i><strong>{orders.some((o) => o.status === 'delivered') ? egp(Math.round(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0) / Math.max(1, orders.filter((o) => o.status === 'delivered').length))) : '—'}</strong><span>متوسط قيمة الطلب</span><small>من تسليمات النهاردة</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="bell" size={20} /></i><strong>{orders.filter((o) => o.status === 'new' || o.status === 'seen').length}</strong><span>طلبات جديدة مستنية</span><small>{orders.some((o) => o.status === 'new' || o.status === 'seen') ? 'مستنية قرار الصيدلية' : 'مفيش حاجة مستنية'}</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="clipboard" size={20} /></i><strong>{orders.length}</strong><span>طلبات ظاهرة</span><small>{orders.length ? 'النشط وآخر فترة' : 'لسه مفيش طلبات'}</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="chart" size={20} /></i><strong>{egp(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0))}</strong><span>إيراد المتسلم الظاهر</span><small>{orders.filter((o) => o.status === 'delivered').length} طلب اتسلم</small></div>
+        <div><i className="kpi-icon"><UnslopIcon name="calc" size={20} /></i><strong>{orders.some((o) => o.status === 'delivered') ? egp(Math.round(orders.filter((o) => o.status === 'delivered').reduce((a, o) => a + total(o), 0) / Math.max(1, orders.filter((o) => o.status === 'delivered').length))) : '—'}</strong><span>متوسط قيمة الطلب</span><small>من التسليمات الظاهرة</small></div>
       </div>
       <section className="card operating-card">
         <h3>حالة التشغيل دلوقتي</h3><p className="muted">دي اللي العميل شايفها قبل ما يطلب، فتوقعاته تبقى صح من الأول.</p>
         <div className="op-options">
           {([['open','مفتوحة','بيستقبل طلبات عادي'],['busy','مشغولة','وقت تجهيز أطول باين للعميل'],['closed','مغلقة مؤقتًا','مخفية/مقفولة عند العميل']] as const).map(([v,l,d]) => (
-            <button key={v} disabled={!openStateKnown && !!pharmacyId} className={openStateKnown && openState === v ? 'active' : ''} onClick={() => setOpenState(v)}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
+            <button key={v} disabled={(!openStateKnown && !!pharmacyId) || !can(staffRole, 'manageOperating')} className={openStateKnown && openState === v ? 'active' : ''} onClick={() => setOpenState(v)}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
           ))}
         </div>
         <p className="muted">وقت التجهيز المعلن: {prep} دقيقة</p>
       </section>
-      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا، وهيوصلك تنبيه فوري.</p></div>}
+      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا. التنبيهات جوه التطبيق أثناء فتحه — إشعارات Push لسه مش مفعّلة.</p></div>}
       <div className="grid">
         {orders.map((o) => {
           const busy = busyOrderId === o.id;
@@ -941,8 +1007,8 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
           <article className="card order" key={o.id}>
             <div className="row between"><strong>{o.id} · {o.customer}</strong>
               <span className={`pill${o.status === 'awaiting_customer' ? ' warn' : o.status === 'returned' || o.status === 'partial_return' ? ' danger' : ''}`}>{statusLabel[o.status]}</span></div>
-            <p className="muted">{o.area} · {o.distanceKm} كم · وصول تقديري {eta(o.distanceKm)} · {o.createdAt}
-              {(o.status === 'new' || o.status === 'seen') && <> · <b>فاضل {o.minutesLeft} دقائق للقبول</b> وبعدها يتحول تلقائيًا وتوصل إنذار للإدارة</>}</p>
+            <p className="muted">{o.createdAt}
+              {(o.status === 'new' || o.status === 'seen') && <> · <b>مستني قرار الصيدلية</b></>}</p>
             <ul className="order-lines">
               {o.lines.map((l, idx) => {
                 const choice = choiceFor(o, idx);
@@ -959,7 +1025,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                       {l.alternative.price ? ` بسعر ${egp(l.alternative.price)}` : ''} بدل {l.name}
                       {o.status === 'awaiting_customer' ? ' — مستني موافقة العميل، ولسه ما اتخصمش من المخزون' : ''}</p>
                   )}
-                  {canDecideLines(o.status) && (
+                  {canDecideLines(o.status) && can(staffRole, 'decideOrders') && (
                     <>
                       <div className="line-decisions" role="group" aria-label={`حالة ${l.name}`}>
                         {([['available', 'متوفر'], ['unavailable', 'غير متوفر'], ['alternative', 'اقتراح بديل']] as const).map(([v, label]) => (
@@ -992,14 +1058,14 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                   الدفع: {PAYMENT_METHOD_LABELS[pay.method]} — {PAYMENT_STATUS_LABELS[pay.status]}
                   {pay.referenceLast ? ` (مرجع ينتهي بـ ${pay.referenceLast})` : ''}
                   {pay.amountConfirmed != null ? ` — ${egp(pay.amountConfirmed)}` : ''}
-                  {accepted && pay.status !== 'receipt_confirmed' && (
+                  {accepted && pay.status !== 'receipt_confirmed' && can(staffRole, 'confirmPaymentReceipt') && (
                     <button
                       type="button" disabled={busy} style={{ marginInlineStart: 10 }}
                       onClick={() => {
                         if (!window.confirm(pay.method === 'cash'
                           ? `تأكيد استلام ${egp(o.total ?? total(o))} كاش من العميل؟`
                           : `اتأكدت من وصول تحويل ${egp(o.total ?? total(o))} لحساب الصيدلية؟ التأكيد هيظهر للعميل.`)) return;
-                        void run(o, () => confirmPaymentReceipt(o.id, pharmacyId || ''));
+                        void run(o, () => confirmPaymentReceipt(o.id, pharmacyId || '', staffRole));
                       }}
                     >
                       {busy ? 'بيتسجل…' : pay.method === 'cash' ? 'تأكيد استلام الكاش' : 'تأكيد استلام التحويل'}
@@ -1016,23 +1082,23 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
             {(o.status === 'returned' || o.status === 'partial_return') &&
               <p className="pill danger">{statusLabel[o.status]}{o.returnReason ? ` — السبب: ${o.returnReason}` : ''}</p>}
             <div className="row wrap">
-              {canDecideLines(o.status) && <>
+              {canDecideLines(o.status) && can(staffRole, 'decideOrders') && <>
                 <button className="primary" disabled={busy} onClick={() => accept(o)}>
                   {busy ? 'بيتنفذ…' : partial ? 'إرسال القرار للعميل' : 'قبول وخصم من المخزون'}</button>
                 <button className="danger-btn" disabled={busy}
                   onClick={() => setReasonSheet({ kind: 'reject', order: o })}>رفض بسبب</button>
               </>}
-              {o.status === 'awaiting_customer' &&
+              {o.status === 'awaiting_customer' && can(staffRole, 'decideOrders') &&
                 <button className="danger-btn" disabled={busy}
                   onClick={() => setReasonSheet({ kind: 'cancel', order: o })}>إلغاء الطلب بسبب</button>}
-              {o.status === 'accepted' && <button className="primary" disabled={busy} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
-              {o.status === 'preparing' && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
-              {o.status === 'delivery' && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
-              {canReturn(o.status) &&
+              {o.status === 'accepted' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
+              {o.status === 'preparing' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
+              {o.status === 'delivery' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
+              {canReturn(o.status) && can(staffRole, 'decideOrders') &&
                 <button className="danger-btn" disabled={busy}
                   onClick={() => setReasonSheet({ kind: 'return', order: o })}>مرتجع / العميل لم يستلم</button>}
               <button onClick={goMessages}>الشات والروشتة</button>
-              {o.status === 'delivered' && <button onClick={() => toast('إعادة طلب بضغطة: اتعمل طلب جديد بأسعار وتوفر النهاردة.')}>إعادة طلب بضغطة</button>}
+              {o.status === 'delivered' && <button disabled title="إعادة الطلب من حساب العميل">إعادة طلب — من حساب العميل</button>}
             </div>
             <ol className="timeline"><li>وصل الطلب</li><li>قبول/رفض/بديل</li><li>تجهيز</li><li>توصيل</li><li>تسليم وتقييم</li></ol>
           </article>
@@ -1049,41 +1115,89 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
   );
 }
 
-function Messages({ threads, setThreads, retention, toast, orders, setOrders }: {
-  threads: Thread[]; setThreads: (t: Thread[]) => void; retention: number; toast: (m: string) => void;
-  orders: Order[]; setOrders: (o: Order[]) => void;
+function Messages({ threads, pharmacyId, staffRole, toast }: {
+  threads: Thread[]; pharmacyId?: string; staffRole: string; toast: (m: string) => void;
 }) {
-  const [active, setActive] = useState(threads[0]?.id || '');
+  const [active, setActive] = useState('');
   const [text, setText] = useState('');
   const [filter, setFilter] = useState('all');
-  const [lastSent, setLastSent] = useState(0);
-  const thread = threads.find((t) => t.id === active);
-  const shown = threads.filter((t) => filter === 'all' || (filter === 'unread' && t.unread) || (filter === 'rx' && t.rx) || (filter === 'admin' && t.customer === 'إدارة دوايا'));
-  const send = (value = text) => {
-    if (!value.trim() || !thread) return;
-    if (Date.now() - lastSent < 3000) return toast('استنى ثواني بين كل رسالة، ده حد ضد السبام.');
-    setLastSent(Date.now());
-    setThreads(threads.map((t) => t.id === thread.id ? { ...t, unread: 0, messages: [...t.messages, { from: 'pharmacy', text: value, time: 'دلوقتي' }] } : t));
-    setText('');
+  const [sending, setSending] = useState(false);
+  const canSend = can(staffRole, 'sendChat');
+  const thread = threads.find((t) => t.id === active) || threads[0];
+  const shown = threads.filter((t) => filter === 'all' || (filter === 'unread' && t.unread) || (filter === 'rx' && t.rx));
+
+  // Real Firestore reply: transaction appends to
+  // commerceRxThreads/{id}.messages (append-only, pharmacy binding and
+  // anti-spam interval checked against the cloud copy in planRxReply).
+  // Success is claimed only after the transaction commits; the listener
+  // brings the confirmed message back.
+  const send = async (value = text) => {
+    if (sending || !thread) return;
+    if (!canSend) { toast('إرسال الرسائل للمالك/المدير/الصيدلي بس.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فالرسالة ما اتبعتتش.'); return; }
+    const invalid = validateChatText(value);
+    if (invalid) { toast(invalid); return; }
+    setSending(true);
+    try {
+      const now = Date.now();
+      const messageId = `m-${now}-${[...crypto.getRandomValues(new Uint8Array(3))]
+        .map((b) => b.toString(36).padStart(2, '0')).join('')}`;
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, 'commerceRxThreads', thread.id);
+        const snap = await tx.get(ref);
+        const plan = planRxReply({
+          thread: snap.exists() ? { id: snap.id, ...snap.data() } : null,
+          expectedPharmacyId: pharmacyId || '',
+          text: value,
+          now,
+          messageId,
+        });
+        tx.update(ref, plan);
+      });
+      setText('');
+      toast('اتبعتت الرسالة للعميل.');
+    } catch (e: any) {
+      const code = String(e?.message || e?.code || '');
+      toast(code === 'rx-too-fast'
+        ? 'استنى ثواني بين كل رسالة، ده حد ضد السبام — والرسالة ما اتبعتتش.'
+        : code === 'rx-other-pharmacy'
+          ? 'المحادثة دي مش بتاعة صيدليتك، والرسالة ما اتبعتتش.'
+          : code === 'rx-thread-full'
+            ? 'المحادثة وصلت حد الرسائل، والرسالة ما اتبعتتش.'
+            : 'تعذر إرسال الرسالة، وما اتبعتتش. ' + String(e?.code || e?.message || ''));
+    } finally {
+      setSending(false);
+    }
   };
-  const verify = (state: 'approved' | 'rejected') => {
-    setOrders(orders.map((o) => o.id === thread?.orderId ? { ...o, verified: state } : o));
-    toast(state === 'approved' ? 'اتحقق: الاسم على الروشتة نفس اسم صاحب البطاقة، تقدر تقبل الطلب.' : 'اترفض التحقق، والعميل يقدر يرفع صور صحيحة من جديد.');
+
+  // Read stamp is real too: pharmacistReadAt on the thread document,
+  // so unread survives reload and is shared across the pharmacy's
+  // devices instead of being a local visual trick.
+  const openThread = async (t: Thread) => {
+    setActive(t.id);
+    if (!t.unread || isOffline()) return;
+    try {
+      await updateDoc(doc(db, 'commerceRxThreads', t.id), { pharmacistReadAt: Date.now() });
+    } catch {
+      toast('تعذر تسجيل قراءة المحادثة في السحابة.');
+    }
   };
+
   return (
     <section>
       <h2>الرسائل والروشتات</h2>
-      <p className="muted">كل شات خاص بين العميل وصيدليته بس، ومحدش تاني يشوفه — ولا صيدلية تانية ولا الإدارة. الصور والرسائل بتتحذف تلقائيًا بعد {retention} ساعة.</p>
+      <p className="muted">كل محادثة روشتة خاصة بين العميل وصيدليته بس، ومحدش تاني يشوفها — ولا صيدلية تانية ولا الإدارة. شات الطلب نفسه بيتم من تطبيق العميل ولسه مش ظاهر هنا. حذف الروشتات والرسائل تلقائيًا بعد مدة محددة لسه مش مفعّل من السيرفر، فما تعتمدش عليه دلوقتي.</p>
+      {!canSend && <p className="pill warn">دورك الحالي يقدر يشوف المحادثات بس، والإرسال للمالك/المدير/الصيدلي.</p>}
       <div className="row wrap">
-        {[['all', 'الكل'], ['unread', 'غير مقروء'], ['rx', 'روشتات'], ['admin', 'رسائل الإدارة']].map(([v, l]) =>
+        {[['all', 'الكل'], ['unread', 'غير مقروء'], ['rx', 'روشتات']].map(([v, l]) =>
           <button key={v} className={filter === v ? 'primary' : ''} onClick={() => setFilter(v)}>{l}</button>)}
       </div>
       <div className="messages-layout">
         <aside className="card">{shown.length===0 && <p className="muted">لسه مفيش رسائل ولا روشتات.</p>}
           {shown.map((t) => (
-            <button key={t.id} className={`thread ${active === t.id ? 'active' : ''}`}
-              onClick={() => { setActive(t.id); setThreads(threads.map((x) => x.id === t.id ? { ...x, unread: 0 } : x)); }}>
-              <strong>{t.customer}</strong><small>{t.orderId}{t.rx ? ' · روشتة' : ''}</small>
+            <button key={t.id} className={`thread ${thread?.id === t.id ? 'active' : ''}`}
+              onClick={() => void openThread(t)}>
+              <strong>{t.customer}</strong><small>{t.orderId} · روشتة</small>
               <span>{t.messages[t.messages.length - 1]?.text}</span>{!!t.unread && <em>{t.unread}</em>}
             </button>
           ))}
@@ -1091,26 +1205,30 @@ function Messages({ threads, setThreads, retention, toast, orders, setOrders }: 
         {thread && (
           <article className="card chat">
             <h3>{thread.customer} — {thread.orderId}</h3>
-            {thread.rx && (
-              <div className="rx-box">
-                <div className="rx-img">صورة الروشتة<br /><small>تتحذف بعد {retention} ساعة</small></div>
-                <div className="rx-img">صورة البطاقة<br /><small>للتحقق من تطابق الاسم</small></div>
-                <div className="row wrap">
-                  <button className="primary" onClick={() => verify('approved')}>الاسم مطابق — اعتماد</button>
-                  <button className="danger-btn" onClick={() => verify('rejected')}>رفض بسبب</button>
-                </div>
+            <div className="rx-box">
+              {thread.rxImage
+                ? <img className="rx-img" src={thread.rxImage} alt="صورة الروشتة اللي رفعها العميل" />
+                : <div className="rx-img">صورة الروشتة مش مرفقة في المحادثة دي</div>}
+              <div className="rx-img">صورة البطاقة مش مربوطة هنا بعد<br /><small>التحقق من تطابق الاسم مقفول لحد ما تتربط</small></div>
+              <div className="row wrap">
+                <button className="primary" disabled title="التحقق من الروشتة والبطاقة لسه مش مربوط">الاسم مطابق — اعتماد (غير متاح بعد)</button>
+                <button className="danger-btn" disabled title="التحقق من الروشتة والبطاقة لسه مش مربوط">رفض بسبب (غير متاح بعد)</button>
               </div>
-            )}
+            </div>
             <div className="bubbles">
-              {thread.messages.map((m, i) => <p key={i} className={`bubble ${m.from}`}><b>{m.from === 'pharmacy' ? 'الصيدلية' : m.from === 'admin' ? 'الإدارة' : 'العميل'}:</b> {m.text} <small>{m.time}</small></p>)}
+              {thread.messages.map((m, i) => <p key={i} className={`bubble ${m.from}`}><b>{m.from === 'pharmacy' ? 'الصيدلية' : 'العميل'}:</b> {m.text} <small>{m.time}</small></p>)}
             </div>
             <div className="row wrap">
               {['طلبك بيتجهز دلوقتي.', 'البديل نفس المادة الفعالة، توافق؟', 'الدليفري طلع وفي الطريق.'].map((q) =>
-                <button key={q} onClick={() => send(q)}>{q}</button>)}
+                <button key={q} disabled={!canSend || sending} onClick={() => void send(q)}>{q}</button>)}
             </div>
             <div className="row">
-              <input value={text} aria-label="ردك على العميل" onChange={(e) => setText(e.target.value)} placeholder="اكتب ردك… (حد ضد السبام: رسالة كل 3 ثواني)" />
-              <button className="primary" onClick={() => send()}>إرسال</button>
+              <input value={text} disabled={!canSend || sending} aria-label="ردك على العميل" maxLength={1000}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void send(); }}
+                placeholder={canSend ? 'اكتب ردك… (حد ضد السبام: رسالة كل 3 ثواني)' : 'الإرسال مش متاح لدورك الحالي'} />
+              <button className="primary" disabled={!canSend || sending} onClick={() => void send()}>
+                {sending ? 'بيتبعت…' : 'إرسال'}</button>
             </div>
           </article>
         )}
@@ -1119,86 +1237,132 @@ function Messages({ threads, setThreads, retention, toast, orders, setOrders }: 
   );
 }
 
-function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }: {
-  items: Item[]; setItems: (i: Item[]) => void; toast: (m: string) => void;
-  pricesUploaded: boolean; setPricesUploaded: (b: boolean) => void;
+function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded }: {
+  items: Item[]; pharmacyId?: string; staffRole: string; toast: (m: string) => void;
+  pricesUploaded: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [sheet, setSheet] = useState('');
-  const [preview, setPreview] = useState<Item[] | null>(null);
-  const [cart, setCart] = useState<{ id: string; qty: number }[]>([]);
-  const [waitlist, setWaitlist] = useState<string[]>(() => load('dp-waitlist', []));
+  const [preview, setPreview] = useState<Array<{ name: string; ingredient: string; price: number; qty: number; medId?: string }> | null>(null);
+  const [applying, setApplying] = useState(false);
+  const [busyItem, setBusyItem] = useState('');
+  const canEditPrices = can(staffRole, 'editInventoryPrices');
+  const canEditClinical = can(staffRole, 'editInventoryClinical');
   const shown = items.filter((i) => `${i.name} ${i.ingredient} ${i.barcode}`.includes(query.trim()));
   const alternativeFor = (item: Item) => items.find((i) => i.id !== item.id && i.ingredient === item.ingredient && i.qty > 0);
 
   const parseSheet = (raw: string) => {
-    const lines = raw.trim().split(/\r?\n/).filter(Boolean);
-    if (lines.length < 2) return toast('الشيت فاضي أو ناقص صفوف.');
-    const sep = lines[0].includes('\t') ? '\t' : ',';
-    const rows = lines.slice(1).map((line, idx) => {
-      const [name = '', ingredient = '', price = '0', qty = '0'] = line.split(sep).map((s) => s.trim());
-      const existing = items.find((i) => i.name === name);
-      return {
-        id: existing?.id || `sheet-${Date.now()}-${idx}`, name, ingredient,
-        price: Number(price) || 0, qty: Number(qty) || 0,
-        barcode: existing?.barcode || '', rxOnly: existing?.rxOnly || false, lowAt: existing?.lowAt || 5,
-      } satisfies Item;
-    }).filter((r) => r.name);
-    setPreview(rows);
-    toast(`اتقرأ الشيت لوحده: ${rows.length} صنف في المعاينة قبل التطبيق.`);
+    const { rows, error } = parseInventorySheet(raw);
+    if (error) { setPreview(null); return toast(error); }
+    const { matched, unmatched, duplicateMedIds } = matchSheetRows(rows, items);
+    setPreview([
+      ...matched.map((r) => ({ ...r })),
+      ...unmatched.map((r) => ({ ...r })),
+    ]);
+    toast(`اتقرأ الشيت: ${matched.length} صنف مربوط بمخزونك هيتحدث، و${unmatched.length} صنف مش مربوط بمخزونك ومش هيتطبق`
+      + (duplicateMedIds.length ? `، و${duplicateMedIds.length} صف مكرر اتجاهل` : '') + '.');
   };
-  const applySheet = () => {
-    if (!preview) return;
-    const merged = [...items];
-    preview.forEach((row) => {
-      const idx = merged.findIndex((i) => i.id === row.id || i.name === row.name);
-      if (idx >= 0) merged[idx] = { ...merged[idx], ...row }; else merged.push(row);
-    });
-    setItems(merged); setPreview(null); setPricesUploaded(true);
-    toast('اتطبقت أسعار وكميات الشيت، وبقت ظاهرة للعميل بسعر صيدليتك.');
+
+  // Real Firestore apply: one transaction over the private inventory
+  // document + the public unitRules price, merging each matched row
+  // into its stored entry without wiping fields the sheet does not own
+  // (shelfUnits, cost, expiry...). Unmatched rows are never invented
+  // as orphan stock. Success only after the transaction commits.
+  const applySheet = async () => {
+    if (!preview || applying) return;
+    if (!canEditPrices) { toast('تطبيق أسعار وكميات الشيت للمالك/المدير بس، ومفيش حاجة اتطبقت.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فالشيت ما اتطبقش.'); return; }
+    if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فالشيت مش هيتطبق هنا.'); return; }
+    const matched = preview.filter((r) => r.medId);
+    if (!matched.length) { toast('مفيش صفوف مربوطة بمخزونك، فمفيش حاجة هتتطبق.'); return; }
+    setApplying(true);
+    try {
+      const now = Date.now();
+      await runTransaction(db, async (tx) => {
+        const privateRef = doc(db, 'commercePharmacyPrivate', pharmacyId);
+        const publicRef = doc(db, 'commercePharmacies', pharmacyId);
+        const [privateSnap, publicSnap] = await Promise.all([tx.get(privateRef), tx.get(publicRef)]);
+        const inventories: Record<string, any> = { ...(privateSnap.data()?.inventories || {}) };
+        const unitRules: Record<string, any> = { ...(publicSnap.data()?.unitRules || {}) };
+        for (const row of matched) {
+          inventories[row.medId!] = mergeInventoryEntry(inventories[row.medId!], row as any, now);
+          unitRules[row.medId!] = { ...(unitRules[row.medId!] || {}), boxPrice: row.price };
+        }
+        tx.set(privateRef, { pharmacyId, inventories, updatedAt: now }, { mergeFields: ['pharmacyId', 'inventories', 'updatedAt'] });
+        if (publicSnap.exists()) {
+          tx.set(publicRef, { unitRules, updatedAt: now }, { mergeFields: ['unitRules', 'updatedAt'] });
+        }
+      });
+      setPreview(null);
+      toast(`اتطبق الشيت على ${matched.length} صنف في السحابة بأسعار وكميات صيدليتك.`);
+    } catch (e: any) {
+      toast('تعذر تطبيق الشيت في السحابة، ومفيش حاجة اتغيرت. ' + String(e?.code || e?.message || ''));
+    } finally {
+      setApplying(false);
+    }
   };
-  const addToCart = (item: Item) => {
-    if (pricesUploaded && item.qty <= 0) return toast('غير متوفر في الصيدلية دي، جرّب البديل بنفس المادة الفعالة.');
-    if (item.rxOnly) toast('دواء بروشتة: العميل لازم يرفع الروشتة والبطاقة ويتحقق صاحب الصيدلية قبل القبول.');
-    setCart((c) => {
-      const found = c.find((x) => x.id === item.id);
-      const nextQty = (found?.qty || 0) + 1;
-      if (pricesUploaded && nextQty > item.qty) { toast(`المتاح ${item.qty} بس.`); return c; }
-      return found ? c.map((x) => x.id === item.id ? { ...x, qty: nextQty } : x) : [...c, { id: item.id, qty: 1 }];
-    });
+
+  // Clinical flags (Rx-only / low-stock threshold): real transaction
+  // merging into the stored entry, pharmacist/manager/owner only.
+  const updateClinical = async (item: Item, patch: { rxOnly?: boolean; minShelfBoxes?: number }) => {
+    if (busyItem) return;
+    if (!canEditClinical) { toast('تعديل شرط الروشتة وحد التنبيه للصيدلي/المدير/المالك بس.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فالتعديل ما اتحفظش.'); return; }
+    if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية.'); return; }
+    setBusyItem(item.id);
+    try {
+      const now = Date.now();
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, 'commercePharmacyPrivate', pharmacyId);
+        const snap = await tx.get(ref);
+        const inventories: Record<string, any> = { ...(snap.data()?.inventories || {}) };
+        if (!inventories[item.id]) throw new Error('inventory-item-gone');
+        inventories[item.id] = { ...inventories[item.id], ...patch, updatedAt: now };
+        tx.set(ref, { pharmacyId, inventories, updatedAt: now }, { mergeFields: ['pharmacyId', 'inventories', 'updatedAt'] });
+      });
+      toast('اتحفظ التعديل في السحابة.');
+    } catch (e: any) {
+      toast(e?.message === 'inventory-item-gone'
+        ? 'الصنف ده مش موجود في مخزون السحابة، فالتعديل ما اتحفظش.'
+        : 'تعذر حفظ التعديل في السحابة. ' + String(e?.code || e?.message || ''));
+    } finally {
+      setBusyItem('');
+    }
   };
 
   return (
     <section>
       <div className="row between wrap">
         <h2>المخزون {items.length} صنف</h2>
-        <label className="switch"><input type="checkbox" checked={pricesUploaded} onChange={(e) => setPricesUploaded(e.target.checked)} /> الصيدلية رفعت أسعارها</label>
+        <span className="pill">{pricesUploaded ? 'الصيدلية رفعت أسعارها' : 'لسه ما رفعتش أسعار'}</span>
       </div>
       <p className="muted">{pricesUploaded
         ? 'العميل يشوف الدواء بسعر صيدليتك، وغير الموجود يظهر «غير متوفر» ويتقترح بديله.'
         : 'لسه ما رفعتش أسعار: الدواء يظهر عادي والعميل يقدر يطلب، والسعر يتأكد من الصيدلية عند القبول.'}</p>
 
       <article className="card">
-        <h3>جرد ذكي AI — شيت Excel / CSV</h3>
-        <p className="muted">ارفع ملف أو الصق جدول بالأعمدة: الاسم، المادة الفعالة، السعر، الكمية. الموقع يقرأه لوحده ويعرض معاينة قبل التطبيق.</p>
-        <input type="file" accept=".csv,.tsv,.txt" aria-label="رفع شيت الجرد Excel أو CSV" onChange={async (e) => {
+        <h3>جرد — شيت Excel / CSV</h3>
+        <p className="muted">ارفع ملف أو الصق جدول بالأعمدة: الاسم، المادة الفعالة، السعر، الكمية. الصفوف اللي اسمها مطابق لصنف موجود في مخزونك بس هي اللي تتطبق؛ الصنف الجديد لازم يتربط بالكتالوج الأول ومش هيتخترع من الشيت.</p>
+        {!canEditPrices && <p className="pill warn">تطبيق الشيت للمالك/المدير بس — دورك الحالي يقدر يشوف المخزون بس في الجزء ده.</p>}
+        <input type="file" accept=".csv,.tsv,.txt" disabled={!canEditPrices} aria-label="رفع شيت الجرد Excel أو CSV" onChange={async (e) => {
           const file = e.target.files?.[0]; if (!file) return;
           const raw = await file.text(); setSheet(raw); parseSheet(raw);
         }} />
-        <textarea rows={5} aria-label="لصق جدول الجرد: الاسم، المادة الفعالة، السعر، الكمية" placeholder="الاسم,المادة الفعالة,السعر,الكمية" value={sheet} onChange={(e) => setSheet(e.target.value)} />
-        <div className="row wrap"><button className="primary" onClick={() => parseSheet(sheet)}>قراءة الشيت ومعاينة</button>
-          {preview && <button className="primary" onClick={applySheet}>تطبيق الأسعار والكميات</button>}</div>
+        <textarea rows={5} disabled={!canEditPrices} aria-label="لصق جدول الجرد: الاسم، المادة الفعالة، السعر، الكمية" placeholder="الاسم,المادة الفعالة,السعر,الكمية" value={sheet} onChange={(e) => setSheet(e.target.value)} />
+        <div className="row wrap"><button className="primary" disabled={!canEditPrices} onClick={() => parseSheet(sheet)}>قراءة الشيت ومعاينة</button>
+          {preview && <button className="primary" disabled={!canEditPrices || applying} onClick={() => void applySheet()}>
+            {applying ? 'بيتطبق…' : 'تطبيق الأسعار والكميات'}</button>}</div>
         {preview && <table><thead><tr><th>الدواء</th><th>المادة</th><th>السعر</th><th>الكمية</th><th>الحالة</th></tr></thead>
-          <tbody>{preview.map((r) => <tr key={r.id}><td>{r.name}</td><td>{r.ingredient}</td><td>{egp(r.price)}</td><td>{r.qty}</td>
-            <td>{items.some((i) => i.name === r.name) ? 'تحديث' : 'جديد'}</td></tr>)}</tbody></table>}
+          <tbody>{preview.map((r, i) => <tr key={`${r.medId || r.name}-${i}`}><td>{r.name}</td><td>{r.ingredient}</td><td>{egp(r.price)}</td><td>{r.qty}</td>
+            <td>{r.medId ? 'تحديث' : 'مش مربوط — مش هيتطبق'}</td></tr>)}</tbody></table>}
       </article>
 
       <div className="row wrap">
         <input className="grow" type="search" aria-label="بحث في المخزون بالاسم أو المادة الفعالة أو الباركود" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="بحث بالاسم أو المادة الفعالة أو الباركود…" />
-        <button onClick={() => toast('مسح الباركود بالكاميرا ييجي مع تطبيق Capacitor، والإدخال اليدوي شغال هنا.')}>مسح باركود</button>
+        <button disabled title="مسح الباركود بالكاميرا لسه مش مربوط">مسح باركود (غير متاح بعد)</button>
       </div>
 
-      {shown.length===0 && <div className="card empty-state"><h3>المخزون فاضي</h3><p className="muted">ارفع شيت الجرد أو ضيف أصنافك، وهتظهر هنا بأسعارك وكمياتك.</p></div>}
+      {shown.length===0 && <div className="card empty-state"><h3>المخزون فاضي</h3><p className="muted">أصناف صيدليتك المربوطة بالكتالوج هتظهر هنا بأسعارك وكمياتك لما تتربط من إدارة دوايا.</p></div>}
       <div className="grid">
         {shown.map((item) => {
           const alt = alternativeFor(item);
@@ -1213,13 +1377,17 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
               <p><strong>{pricesUploaded ? egp(item.price) : 'سعر الصيدلية عند القبول'}</strong></p>
               {unavailable && alt && <p className="pill">البديل بنفس المادة: {alt.name} — {egp(alt.price)} ومتوفر {alt.qty}</p>}
               <div className="row wrap">
-                <button className="primary" disabled={unavailable} onClick={() => addToCart(item)}>إضافة لعربة العميل</button>
-                {unavailable && alt && <button className="primary" onClick={() => { addToCart(alt); toast('اتضاف البديل بموافقة صريحة، من غير تبديل صامت.'); }}>اطلب البديل</button>}
-                {unavailable && <button onClick={() => { const w = [...new Set([...waitlist, item.id])]; setWaitlist(w); save('dp-waitlist', w); toast('اتسجلت ملاحظة على الجهاز ده بس — إشعار العميل عند التوفر لسه مش مربوط.'); }}>أعلمني عند التوفر</button>}
-                <button onClick={() => setItems(items.map((i) => i.id === item.id ? { ...i, rxOnly: !i.rxOnly } : i))}>
+                <button disabled title="إضافة لعربة العميل بتتم من تطبيق العميل">إضافة لعربة العميل — من تطبيق العميل</button>
+                {unavailable && <button disabled title="إشعار العميل عند التوفر لسه مش مربوط">أعلمني عند التوفر (غير متاح بعد)</button>}
+                <button disabled={!canEditClinical || busyItem === item.id}
+                  onClick={() => void updateClinical(item, { rxOnly: !item.rxOnly })}>
                   {item.rxOnly ? 'إلغاء شرط الروشتة' : 'تعليم: بروشتة + بطاقة'}</button>
-                <label>حد تنبيه النفاد <input type="number" min={0} value={item.lowAt} style={{ width: 64 }}
-                  onChange={(e) => setItems(items.map((i) => i.id === item.id ? { ...i, lowAt: Number(e.target.value) || 0 } : i))} /></label>
+                <label>حد تنبيه النفاد <input type="number" min={0} max={100000} defaultValue={item.lowAt}
+                  key={`${item.id}-${item.lowAt}`} disabled={!canEditClinical || busyItem === item.id} style={{ width: 64 }}
+                  onBlur={(e) => {
+                    const value = Math.max(0, Math.min(100000, Math.round(Number(e.target.value) || 0)));
+                    if (value !== item.lowAt) void updateClinical(item, { minShelfBoxes: value });
+                  }} /></label>
               </div>
             </article>
           );
@@ -1234,14 +1402,17 @@ function Inventory({ items, setItems, toast, pricesUploaded, setPricesUploaded }
 // actually enforces are offered (pct, per-customer use cap, active):
 // min-order / expiry / per-customer targeting are not enforced there, so
 // they are not presented here as if they worked.
-function Discounts({ discounts, pharmacyId, pharmacyName, toast }: {
-  discounts: Discount[]; pharmacyId?: string; pharmacyName?: string; toast: (m: string) => void;
+function Discounts({ discounts, pharmacyId, pharmacyName, staffRole, toast }: {
+  discounts: Discount[]; pharmacyId?: string; pharmacyName?: string; staffRole: string; toast: (m: string) => void;
 }) {
+  const canManage = can(staffRole, 'manageDiscounts');
   const [form, setForm] = useState({ code: '', pct: 10, maxUses: 1 });
   const [busy, setBusy] = useState('');
   const create = async (e: { preventDefault: () => void }) => {
     e.preventDefault();
     if (busy) return;
+    if (!canManage) { toast('أكواد الخصم للمالك/المدير بس، ومفيش حاجة اتحفظت.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فالكود ما اتعملش.'); return; }
     if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فأكواد الخصم مش هتتحفظ هنا.'); return; }
     const invalid = validatePromo(form);
     if (invalid) { toast(invalid); return; }
@@ -1272,6 +1443,8 @@ function Discounts({ discounts, pharmacyId, pharmacyName, toast }: {
   };
   const toggle = async (d: Discount) => {
     if (busy) return;
+    if (!canManage) { toast('أكواد الخصم للمالك/المدير بس، والحالة ما اتغيرتش.'); return; }
+    if (isOffline()) { toast('مفيش اتصال، فحالة الكود ما اتغيرتش.'); return; }
     setBusy(d.code);
     try {
       await updateDoc(doc(db, 'commercePromos', d.code), { active: !d.active, updatedAt: Date.now() });
@@ -1291,7 +1464,7 @@ function Discounts({ discounts, pharmacyId, pharmacyName, toast }: {
         <label>الكود<input required value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="اكتب الكود" /></label>
         <label>نسبة الخصم %<input type="number" min={1} max={PROMO_MAX_PCT} value={form.pct} onChange={(e) => setForm({ ...form, pct: Number(e.target.value) })} /></label>
         <label>أقصى استخدام لكل عميل<input type="number" min={1} max={1000} value={form.maxUses} onChange={(e) => setForm({ ...form, maxUses: Number(e.target.value) })} /></label>
-        <button className="primary" type="submit" disabled={!pharmacyId || !!busy}>
+        <button className="primary" type="submit" disabled={!pharmacyId || !!busy || !canManage}>
           {busy ? 'بيتحفظ…' : 'إنشاء الكود'}</button>
       </form>
       {discounts.length===0 && <div className="card empty-state"><h3>لسه مفيش أكواد خصم</h3><p className="muted">اعمل أول كود من النموذج اللي فوق.</p></div>}
@@ -1300,7 +1473,7 @@ function Discounts({ discounts, pharmacyId, pharmacyName, toast }: {
           <article className="card" key={d.code}>
             <div className="row between"><strong>{d.code}</strong><span className="pill">{d.active ? 'شغال' : 'موقوف'}</span></div>
             <p>خصم {d.pct}% · اتستخدم {d.used} مرة · حد {d.maxUses} مرة لكل عميل</p>
-            <button disabled={busy === d.code} onClick={() => void toggle(d)}>
+            <button disabled={busy === d.code || !canManage} onClick={() => void toggle(d)}>
               {busy === d.code ? 'بيتحفظ…' : d.active ? 'إيقاف' : 'تشغيل'}</button>
           </article>
         ))}
@@ -1309,7 +1482,7 @@ function Discounts({ discounts, pharmacyId, pharmacyName, toast }: {
         <h3>العملاء الدائمون</h3>{loyal.length===0 && <p className="muted">لسه مفيش عملاء دائمون. هيظهروا هنا بعد أول طلبات متسلمة من صيدليتك.</p>}
         <table><thead><tr><th>العميل</th><th>طلبات</th><th>إجمالي الشراء</th><th>آخر طلب</th><th></th></tr></thead>
           <tbody>{loyal.map((c) => <tr key={c.name}><td>{c.name}</td><td>{c.orders}</td><td>{egp(c.spend)}</td><td>{c.last}</td>
-            <td><button onClick={() => toast('إرسال كود مخصص في الشات لسه مش متاح — اعمل كود من فوق وابعه للعميل بنفسك.')}>ابعت كود مخصص</button></td></tr>)}</tbody></table>
+            <td><button disabled title="إرسال كود مخصص لسه مش مربوط">ابعت كود مخصص (غير متاح بعد)</button></td></tr>)}</tbody></table>
       </article>
     </section>
   );
@@ -1319,7 +1492,17 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
   const delivered = orders.filter((o) => o.status === 'delivered');
   const sales = delivered.reduce((a, o) => a + o.lines.reduce((x, l) => x + l.price * l.qty, 0), 0);
   const ratings = orders.filter((o) => o.rating).map((o) => o.rating!);
-  const days = [0,0,0,0,0,0,0];
+  const dayMs = 24 * 60 * 60 * 1000;
+  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+  const last7 = Array.from({ length: 7 }, (_, i) => {
+    const start = todayStart.getTime() - (6 - i) * dayMs;
+    const label = new Date(start).toLocaleDateString('ar-EG', { weekday: 'long' });
+    const value = delivered
+      .filter((o) => o.createdAtMs >= start && o.createdAtMs < start + dayMs)
+      .reduce((a, o) => a + o.lines.reduce((x, l) => x + l.price * l.qty, 0), 0);
+    return { label, value };
+  });
+  const maxDay = Math.max(1, ...last7.map((d) => d.value));
   return (
     <section>
       <h2>تقارير الصيدلية</h2>
@@ -1331,7 +1514,8 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
       </div>
       <article className="card">
         <h3>مبيعات آخر 7 أيام</h3>
-        <div className="bars">{days.map((d, i) => <div key={i}><i style={{ height: `${d}%` }} /><span>{['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'][i]}</span></div>)}</div>
+        <div className="bars">{last7.map((d) => <div key={d.label}><i style={{ height: `${Math.round((d.value / maxDay) * 100)}%` }} /><span>{d.label}</span><small>{egp(d.value)}</small></div>)}</div>
+        <p className="muted">من الطلبات المتسلمة الظاهرة في التطبيق (النشط وآخر فترة)، بتاريخ إنشاء الطلب.</p>
       </article>
       <article className="card">
         <h3>تقرير نهاية اليوم</h3>
@@ -1346,86 +1530,97 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
   );
 }
 
-function Account({ logo, setLogo, retention, setRetention, linkMethod, setLinkMethod, prep, setPrep, savePrep, toast, pharmacyId }: {
-  logo: string; setLogo: (s: string) => void; retention: 12 | 24; setRetention: (n: 12 | 24) => void;
-  linkMethod: string; setLinkMethod: (s: string) => void; prep: number; setPrep: (n: number) => void; savePrep: () => void; toast: (m: string) => void; pharmacyId?: string;
+function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDeliveryFee, toast, pharmacyId }: {
+  staffRole: string; prep: number; setPrep: (n: number) => void; savePrep: () => void;
+  deliveryFee: number | null; saveDeliveryFee: (fee: number) => void;
+  toast: (m: string) => void; pharmacyId?: string;
 }) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const uploadLogo = (file: File) => {
-    const img = new Image();
-    img.onload = () => {
-      const size = Math.min(256, img.width, img.height);
-      const canvas = document.createElement('canvas'); canvas.width = size; canvas.height = size;
-      canvas.getContext('2d')?.drawImage(img, 0, 0, size, size);
-      setLogo(canvas.toDataURL('image/webp', 0.82));
-      toast('اترفع لوجو الصيدلية واتضغط تلقائيًا قبل الحفظ، فحجمه صغير ومش هيزود التكلفة.');
-    };
-    img.src = URL.createObjectURL(file);
-  };
+  const [linkMethod, setLinkMethod] = useState('excel');
+  const [feeDraft, setFeeDraft] = useState('');
+  const canOperating = can(staffRole, 'manageOperating');
+  const canDelivery = can(staffRole, 'manageDeliveryFee');
+  const canLinking = can(staffRole, 'manageLinking');
   return (
     <section>
       <h2>الحساب والإعدادات</h2>
+      <p className="muted">دورك الحالي: {STAFF_ROLE_LABELS[staffRole] || 'غير معروف'}. الإعدادات اللي دورك ما يقدرش يغيّرها مقفولة هنا، ولازم قواعد السحابة تفرض نفس الحدود.</p>
       <div className="grid">
         <article className="card">
           <h3>لوجو الصيدلية</h3>
-          <div className="row">{logo ? <img className="big-logo" src={logo} alt="لوجو الصيدلية" /> : <span className="muted">لسه مفيش لوجو مرفوع.</span>}
+          <div className="row"><img className="big-logo" src="./brand/dawaya-icon.svg" alt="لوجو دوايا الأصلي" />
             <div className="row wrap">
-              <button className="primary" onClick={() => fileRef.current?.click()}>رفع اللوجو</button>
-              {logo && <button onClick={() => setLogo('')}>حذف</button>}
+              <button className="primary" disabled title="رفع لوجو الصيدلية لسه مش مربوط بسجل الصيدلية">رفع اللوجو (غير متاح بعد)</button>
             </div></div>
-          <input ref={fileRef} hidden type="file" accept="image/*" aria-label="رفع لوجو الصيدلية" onChange={(e) => e.target.files?.[0] && uploadLogo(e.target.files[0])} />
-          <p className="muted">الصورة تتضغط وتتصغر تلقائيًا (أقصى 256×256) وتظهر في الهيدر وبطاقة الصيدلية.</p>
+          <p className="muted">رفع لوجو خاص بالصيدلية لسه مش مربوط بسجلها في السحابة، فمقفول بدل ما يتحفظ على الجهاز ده بس ويختفي. لوجو دوايا الأصلي هو الظاهر دلوقتي.</p>
         </article>
 
         <article className="card">
           <h3>تشغيل الصيدلية</h3>
-          <label>وقت التجهيز المعلن (دقيقة)<input type="number" min={5} value={prep}
+          <label>وقت التجهيز المعلن (دقيقة)<input type="number" min={5} max={240} value={prep} disabled={!canOperating}
             onChange={(e) => setPrep(Number(e.target.value) || 20)} onBlur={savePrep} /></label>
-          <label>ساعات العمل<input defaultValue="09:00 – 23:00" disabled /></label>
-          <label>حد أدنى للطلب (ج.م)<input type="number" defaultValue={100} disabled /></label>
-          <label>رسوم التوصيل (ج.م)<input type="number" defaultValue={25} disabled /></label>
-          <p className="muted">وقت التجهيز بيتحفظ في السحابة وباين للعميل. ساعات العمل والحد الأدنى ورسوم التوصيل لسه مش مربوطين، فمقفولين لحد ما يتربطوا — وحالة الفتح والقفل بتتظبط يدويًا من فوق.</p>
+          <label>ساعات العمل<input placeholder="غير مربوطة بعد" disabled /></label>
+          <label>حد أدنى للطلب (ج.م)<input placeholder="غير مربوط بعد" disabled /></label>
+          <label>رسوم التوصيل (ج.م)
+            <input type="number" min={0} max={500} disabled={!canDelivery}
+              placeholder={deliveryFee === null ? 'لسه ما اتحملتش' : String(deliveryFee)}
+              value={feeDraft} onChange={(e) => setFeeDraft(e.target.value)} /></label>
+          <div className="row wrap">
+            <button className="primary" disabled={!canDelivery || feeDraft.trim() === ''}
+              onClick={() => { saveDeliveryFee(Number(feeDraft)); setFeeDraft(''); }}>حفظ رسوم التوصيل</button>
+            <span className="pill">الحالية: {deliveryFee === null ? 'غير معروفة بعد' : egp(deliveryFee)}</span>
+          </div>
+          <p className="muted">وقت التجهيز ورسوم التوصيل بيتحفظوا في السحابة وباينين للعميل (إلا لو الإدارة مفعّلة رسوم موحّدة). ساعات العمل والحد الأدنى لسه مش مربوطين، فمقفولين من غير قيم وهمية — وحالة الفتح والقفل بتتظبط يدويًا من فوق.</p>
         </article>
 
         <article className="card">
           <h3>خصوصية الروشتات والمحادثات</h3>
           <label>حذف تلقائي بعد
-            <select value={retention} onChange={(e) => setRetention(Number(e.target.value) as 12 | 24)}>
-              <option value={12}>12 ساعة</option><option value={24}>24 ساعة</option>
+            <select disabled value="">
+              <option value="">غير مفعّل من السيرفر بعد</option>
             </select></label>
-          <p className="muted">صور الروشتة والبطاقة والرسائل ما تتخزنش عندنا على طول، وكل شات خاص بين العميل وصيدليته بس.</p>
+          <p className="muted">كل محادثة خاصة بين العميل وصيدليته بس، والإدارة ما تقدرش تقراها. الحذف التلقائي بعد مدة لسه محتاج شغل سيرفر، فمش معروض كإعداد شغال دلوقتي.</p>
         </article>
       </div>
 
-      <PaymentSettings pharmacyId={pharmacyId} toast={toast} />
+      {can(staffRole, 'managePaymentSettings')
+        ? <PaymentSettings pharmacyId={pharmacyId} toast={toast} />
+        : (
+          <article className="card">
+            <h3>وسائل الدفع اللي العميل يختار منها</h3>
+            <p className="muted">إعدادات حسابات الدفع للمالك/المدير بس. دورك الحالي ما يقدرش يشوفها ولا يغيّرها، والتطبيق ما بيطلبها أصلًا لحسابك.</p>
+          </article>
+        )}
 
       <article className="card">
         <h3>ربط سيستم الصيدلية — كل طرق الربط</h3>
-        <p className="muted">الهدف: نفس الكمية على كمبيوتر الصيدلية وعندنا بالمزامنة، والخصم التلقائي عند قبول الطلب يوصل لسيستمهم ويرجع عند الرفض.</p>
+        <p className="muted">المزامنة التلقائية مع سيستم الصيدلية لسه مش مفعّلة: مفيش سيرفر بيستقبل دفع المخزون أو يبعت أحداث الطلبات أو يختبر الاتصال بأمان بعد. اللي شغال دلوقتي هو الشيت اليدوي من تبويب المخزون والإدخال اليدوي. إعدادات الربط تحت تجهيز للمالك بس، ومش معناها إن المزامنة شغالة.</p>
         <div className="grid">
           {linkMethods.map((m) => (
-            <button key={m.id} className={`link-method ${linkMethod === m.id ? 'active' : ''}`} onClick={() => setLinkMethod(m.id)}>
+            <button key={m.id} disabled={!canLinking}
+              className={`link-method ${linkMethod === m.id ? 'active' : ''}`}
+              onClick={() => setLinkMethod(m.id)}>
               <strong>{m.name}</strong><span>سرعة المزامنة: {m.speed}</span><span>المطلوب: {m.need}</span><small>{m.desc}</small>
             </button>
           ))}
         </div>
-        <LinkSettings pharmacyId={pharmacyId} linkMethod={linkMethod} toast={toast} />
+        {canLinking
+          ? <LinkSettings pharmacyId={pharmacyId} linkMethod={linkMethod} setLinkMethod={setLinkMethod} toast={toast} />
+          : <p className="muted">إعدادات الربط ومفتاح API للمالك بس. دورك الحالي ما يقدرش يشوفها ولا يغيّرها.</p>}
       </article>
 
       <article className="card">
         <h3>التطبيق والربط — Capacitor</h3>
         <ul>
-          <li>دوايا صيدليات تطبيق موبايل Capacitor من نفس كود الويب، زي دوايا الأساسي.</li>
-          <li>أي تحديث في الموقع/الكود يوصل للتطبيق بعد المزامنة، ونسخة متجر جديدة للتغييرات الأصلية بس (أيقونة، صلاحيات، Push، كاميرا).</li>
-          <li>التطبيقان متوصلين على نفس Firebase والحساب والأدوار والطلبات والشات.</li>
-          <li>إشعارات Push للطلبات والرسائل عبر Firebase Cloud Messaging في الإنتاج.</li>
-          <li>نسخة Android القابلة للتنزيل بتتبني وتتوقع بمفتاح صاحب المنصة على جهاز عليه Android Studio.</li>
+          <li>دوايا صيدليات تطبيق موبايل Capacitor من نفس كود الويب، زي دوايا الأساسي، وبيحمّل أحدث نسخة منشورة عند الفتح.</li>
+          <li>التطبيقان متوصلين على نفس Firebase والحساب والأدوار والطلبات ومحادثات الروشتات.</li>
+          <li>إشعارات Push لسه مش مفعّلة: مفيش تسجيل جهاز ولا إرسال من السيرفر بعد. التنبيهات الظاهرة جوه التطبيق أثناء فتحه بس.</li>
+          <li>من غير نت، التطبيق يعرض آخر بيانات وصلت ويقفل الإجراءات بدل ما يحفظ وهميًا. بيانات الطلبات والروشتات مش بتتخزن على الجهاز بعد الخروج.</li>
+          <li>نسخة Android الرسمية لازم تتوقع بمفتاح Release خاص بصاحب المنصة محفوظ بره الريبو؛ من غيره البناء بيقف ومش بينشر نسخة Debug.</li>
         </ul>
       </article>
     </section>
   );
 }
-
 
 // ---- Manual payment methods: cash / Vodafone Cash / InstaPay ----
 // Flags -> commercePharmacies/{id}.paymentMethods (signed-in readable,
@@ -1467,6 +1662,7 @@ function PaymentSettings({ pharmacyId, toast }: { pharmacyId?: string; toast: (m
 
   const save = async () => {
     if (saving || !pharmacyId) return;
+    if (isOffline()) { toast('مفيش اتصال، فوسائل الدفع ما اتحفظتش.'); return; }
     const vodafoneNorm = vodafone.trim() ? normalizeEgyptianMobile(vodafone) : '';
     const instapayNorm = instapay.trim() ? normalizeInstapayId(instapay) : '';
     if (!methods.cash && !methods.vodafone_cash && !methods.instapay)
@@ -1562,16 +1758,18 @@ function newApiKey(): string {
   const bytes = new Uint8Array(24); crypto.getRandomValues(bytes);
   return 'dwk_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-function LinkSettings({ pharmacyId, linkMethod, toast }: { pharmacyId?: string; linkMethod: string; toast: (m: string) => void }) {
+function LinkSettings({ pharmacyId, linkMethod, setLinkMethod, toast }: {
+  pharmacyId?: string; linkMethod: string; setLinkMethod: (s: string) => void; toast: (m: string) => void;
+}) {
   // Settings live in commercePharmacyPrivate/{id}.linking only — no
-  // localStorage copy that could leak to the next account on this device.
+  // localStorage copy. Owner-only in the client (Account gates this);
+  // main-repo rules must split this out of the member-readable private
+  // document (docs/SECURITY_DEPENDENCIES.md).
   const [apiBaseUrl, setApiBaseUrl] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [keyLast4, setKeyLast4] = useState('');
   const [freshKey, setFreshKey] = useState('');
   const [lastSync, setLastSync] = useState('');
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState('');
 
   useEffect(() => {
     let alive = true;
@@ -1583,15 +1781,20 @@ function LinkSettings({ pharmacyId, linkMethod, toast }: { pharmacyId?: string; 
       if (typeof l.webhookUrl === 'string') setWebhookUrl(l.webhookUrl);
       if (typeof l.keyLast4 === 'string') setKeyLast4(l.keyLast4);
       if (typeof l.lastSync === 'string') setLastSync(l.lastSync);
+      if (typeof l.method === 'string' && linkMethods.some((m) => m.id === l.method)) setLinkMethod(l.method);
     }).catch(() => { /* fields stay empty; save reports errors honestly */ });
     return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pharmacyId]);
 
   const persist = async (extra: Record<string, unknown>): Promise<boolean> => {
     if (!pharmacyId) { toast('حسابك مش مربوط بصيدلية، فإعدادات الربط مش هتتحفظ هنا.'); return false; }
+    if (isOffline()) { toast('مفيش اتصال، فإعدادات الربط ما اتحفظتش.'); return false; }
+    const urlError = validateLinkingUrl(apiBaseUrl) || validateLinkingUrl(webhookUrl);
+    if (urlError) { toast(urlError + ' ومفيش حاجة اتحفظت.'); return false; }
     try {
       await setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId),
-        { pharmacyId, linking: { method: linkMethod, apiBaseUrl, webhookUrl, keyLast4, lastSync, ...extra }, updatedAt: Date.now() },
+        { pharmacyId, linking: { method: linkMethod, apiBaseUrl: apiBaseUrl.trim(), webhookUrl: webhookUrl.trim(), keyLast4, lastSync, ...extra }, updatedAt: Date.now() },
         { merge: true });
       return true;
     } catch (e: any) {
@@ -1605,46 +1808,8 @@ function LinkSettings({ pharmacyId, linkMethod, toast }: { pharmacyId?: string; 
     // hash never saved would be useless and misleading.
     if (await persist({ keyHash: hash, keyLast4: key.slice(-4), keyCreatedAt: Date.now() })) {
       setFreshKey(key); setKeyLast4(key.slice(-4));
-      toast('اتولّد مفتاح API خاص بصيدليتك. انسخه دلوقتي، مش هيظهر تاني.');
+      toast('اتولّد مفتاح API خاص بصيدليتك واتحفظت بصمته. المزامنة نفسها لسه مش مفعّلة، فالمفتاح تجهيز بس دلوقتي.');
     }
-  };
-  const testConnection = async () => {
-    if (!apiBaseUrl.trim() && !webhookUrl.trim()) { toast('حط عنوان API سيستم الصيدلية أو رابط Webhook الأول.'); return; }
-    // Enforced CSP connect-src is an allowlist (see public/_headers):
-    // the browser cannot call an arbitrary pharmacy URL at all, so say
-    // that plainly instead of faking a network/CORS diagnosis. A
-    // server-side test endpoint is the real fix (LINKING_API.md).
-    const blocked = [apiBaseUrl, webhookUrl].filter((u) => u.trim() && !isCspAllowedConnectUrl(u.trim()));
-    if (blocked.length) {
-      setTestResult('اختبار الاتصال المباشر من المتصفح متوقف لأسباب أمنية (CSP بيمنع الاتصال بروابط خارجية غير معتمدة). إعدادات الربط بتتحفظ عادي، والاختبار هيشتغل من السيرفر لما يتربط.');
-      return;
-    }
-    setTesting(true); setTestResult('');
-    const results: string[] = [];
-    const timed = async (url: string, init: RequestInit) => {
-      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
-      try { return await fetch(url, { ...init, signal: ctl.signal }); } finally { clearTimeout(t); }
-    };
-    if (apiBaseUrl.trim()) {
-      const url = apiBaseUrl.replace(/\/+$/, '') + '/health';
-      try {
-        const r = await timed(url, { headers: freshKey ? { Authorization: `Bearer ${freshKey}` } : {} });
-        results.push(`API /health: رد ${r.status}${r.ok ? ' — شغال' : ''}`);
-        if (r.ok) setLastSync(new Date().toLocaleString('ar-EG'));
-      } catch (e: any) {
-        results.push(`API /health: مفيش رد (${e?.name === 'AbortError' ? 'مهلة 8 ثواني' : 'شبكة/CORS'}).`);
-      }
-    }
-    if (webhookUrl.trim()) {
-      try {
-        const r = await timed(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'dawaya.ping', pharmacyId: pharmacyId || null, at: Date.now() }) });
-        results.push(`Webhook ping: رد ${r.status}${r.ok ? ' — بيستقبل' : ''}`);
-      } catch (e: any) {
-        results.push(`Webhook ping: مفيش رد (${e?.name === 'AbortError' ? 'مهلة 8 ثواني' : 'شبكة/CORS'}).`);
-      }
-    }
-    setTestResult(results.join(' · ')); setTesting(false);
-    await persist({ lastTestAt: Date.now(), lastTestResult: results.join(' | ') });
   };
   return (
     <div>
@@ -1657,37 +1822,37 @@ function LinkSettings({ pharmacyId, linkMethod, toast }: { pharmacyId?: string; 
       <div className="row wrap">
         <button onClick={() => void generateKey()}>{keyLast4 ? 'توليد مفتاح API جديد (يلغي القديم)' : 'توليد مفتاح API خاص بالصيدلية'}</button>
         {keyLast4 && <span className="pill">المفتاح الحالي بينتهي بـ ••••{keyLast4}</span>}
-        <button className="primary" disabled={testing} onClick={() => void testConnection()}>{testing ? 'بيختبر…' : 'اختبار الاتصال'}</button>
-        <button onClick={() => void persist({}).then((ok) => { if (ok) toast('اتحفظت إعدادات الربط لصيدليتك في السحابة.'); })}>حفظ إعدادات الربط</button>
-        <span className="pill">آخر مزامنة ناجحة: {lastSync || 'لسه مفيش'}</span>
+        <button className="primary" disabled title="اختبار الاتصال محتاج سيرفر آمن ضد SSRF ولسه مش مبني">
+          اختبار الاتصال (غير متاح بعد)</button>
+        <button onClick={() => void persist({}).then((ok) => { if (ok) toast('اتحفظت إعدادات الربط لصيدليتك في السحابة — ده تجهيز بس، والمزامنة لسه مش شغالة.'); })}>حفظ إعدادات الربط</button>
+        <span className="pill">آخر مزامنة ناجحة: {lastSync || 'لسه مفيش — المزامنة غير مفعّلة'}</span>
       </div>
       {freshKey && <p className="pill" dir="ltr" style={{ wordBreak: 'break-all' }}>{freshKey}</p>}
-      {freshKey && <p className="muted">انسخ المفتاح وحطه في سيستم الصيدلية كـ Authorization: Bearer. بيظهر مرة واحدة بس، وعندنا محفوظ بصمته المشفرة مش المفتاح نفسه.</p>}
-      {testResult && <p className="muted">{testResult}</p>}
+      {freshKey && <p className="muted">انسخ المفتاح واحتفظ بيه لسيستم الصيدلية. بيظهر مرة واحدة بس، وعندنا محفوظ بصمته المشفرة مش المفتاح نفسه. مش هيشتغل في مزامنة غير لما سيرفر الربط يتبني ويتفعّل.</p>}
+      <p className="muted">المتصفح مش بيتصل برابط الصيدلية أبدًا — لا اختبار ولا Ping — عشان ده كان هيبقى باب SSRF وبيانات بتطلع لعنوان يختاره المستخدم. الاختبار والمزامنة هيتموا من سيرفر دوايا بعد بنائه بفحص DNS ومنع العناوين الداخلية ورفض التحويلات وحدود مهلة وحجم (LINKING_API.md).</p>
       <details>
         <summary>مواصفة نقاط المزامنة (للمبرمج بتاع سيستم الصيدلية)</summary>
         <ul dir="ltr" style={{ textAlign: 'left' }}>
-          <li>GET {'{apiBaseUrl}'}/health — connection test, 200 OK.</li>
-          <li>POST {'{webhookUrl}'} — Dawaya sends order events: order.created / order.accepted / order.rejected / stock.deduct / stock.restore, header Authorization: Bearer {'{apiKey}'}.</li>
-          <li>POST /api/pharmacy/inventory — pharmacy system pushes inventory {'{items:[{barcode,name,ingredient,price,qty}]}'} with its API key (backend endpoint, see LINKING_API.md).</li>
-          <li>GET /api/pharmacy/orders — pharmacy system pulls pending orders with its API key (backend endpoint).</li>
+          <li>GET {'{apiBaseUrl}'}/health — server-side connection test, 200 OK (not live yet).</li>
+          <li>POST {'{webhookUrl}'} — Dawaya server sends order events: order.created / order.accepted / order.rejected / stock.deduct / stock.restore, header Authorization: Bearer {'{apiKey}'} (not live yet).</li>
+          <li>POST /api/pharmacy/inventory — pharmacy system pushes inventory {'{items:[{barcode,name,ingredient,price,qty}]}'} with its API key (backend endpoint, not live yet).</li>
+          <li>GET /api/pharmacy/orders — pharmacy system pulls pending orders with its API key (backend endpoint, not live yet).</li>
         </ul>
-        <p className="muted">إعدادات الربط والمفتاح بيتحفظوا في السحابة. اختبار الاتصال المباشر من المتصفح متوقف لأسباب أمنية (CSP)، واستقبال دفع المخزون وبعت أحداث الطلبات محتاج Backend (Cloudflare Worker / Firebase Functions) بمفتاح خدمة، ومواصفته جاهزة في LINKING_API.md في الريبو.</p>
       </details>
     </div>
   );
 }
 
-function Admin({ joins, orders, toast }: { joins: JoinReq[]; orders: Order[]; toast: (m: string) => void }) {
+function Admin({ joins }: { joins: JoinReq[] }) {
   return (
     <section>
       <h2>الإدارة العليا — لحساب صاحب المنصة بس</h2>
-      <p className="muted">القسم ده ما بيظهرش للصيدليات ولا الزوار. هنا طلبات الانضمام وكل الصيدليات والطلبات والإنذارات.</p>
+      <p className="muted">القسم ده ما بيظهرش للصيدليات ولا الزوار. هنا طلبات الانضمام للمراجعة بس: طلبات وشات وروشتات ومخزون وبيانات دفع الصيدليات مش ظاهرة للإدارة، وده مقصود للخصوصية.</p>
       <div className="kpis">
         <div><strong>{joins.filter((j) => j.state === 'pending').length}</strong><span>طلب انضمام مستني</span></div>
-        <div><strong>{orders.length}</strong><span>طلبات المنصة</span></div>
-        <div><strong>{orders.filter((o) => o.status === 'rerouted').length}</strong><span>طلبات اتحولت</span></div>
-        <div><strong>0</strong><span>صيدلية معتمدة</span></div>
+        <div><strong>{joins.filter((j) => j.state === 'approved').length}</strong><span>طلب انضمام اتقبل</span></div>
+        <div><strong>{joins.filter((j) => j.state === 'rejected').length}</strong><span>طلب انضمام اترفض</span></div>
+        <div><strong>{joins.length}</strong><span>كل طلبات الانضمام الظاهرة</span></div>
       </div>
       {joins.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات انضمام</h3><p className="muted">طلبات الصيدليات الجديدة هتظهر هنا للمراجعة.</p></div>}
       <div className="grid">
@@ -1696,9 +1861,10 @@ function Admin({ joins, orders, toast }: { joins: JoinReq[]; orders: Order[]; to
             <div className="row between"><strong>{j.pharmacy}</strong><span className="pill">{j.state === 'pending' ? 'قيد المراجعة' : j.state === 'approved' ? 'اتقبلت' : 'اترفضت'}</span></div>
             <p>{j.owner} · {j.phone} · {j.licence} · {j.area}</p>
             {j.state === 'pending' && <div className="row wrap">
-              <button className="primary" onClick={() => toast('الموافقة والتفعيل بيتموا من إدارة دوايا الرئيسي، عشان الصيدلية والدور يتنشئوا فعليًا — تغيير الحالة هنا لوحده مش تفعيل.')}>موافقة وتفعيل</button>
-              <button className="danger-btn" onClick={() => toast('الرفض بسبب بيتم من إدارة دوايا الرئيسي، عشان السبب يوصل لمقدم الطلب فعليًا.')}>رفض بسبب</button>
+              <button className="primary" disabled title="الموافقة والتفعيل من إدارة دوايا الرئيسي">موافقة وتفعيل — من إدارة دوايا الرئيسي</button>
+              <button className="danger-btn" disabled title="الرفض بسبب من إدارة دوايا الرئيسي">رفض بسبب — من إدارة دوايا الرئيسي</button>
             </div>}
+            {j.state === 'pending' && <p className="muted">القرار والتفعيل بيتموا من إدارة دوايا الرئيسي عشان الصيدلية والدور يتنشئوا فعليًا — تغيير الحالة هنا لوحده مش تفعيل، فالأزرار مقفولة هنا.</p>}
           </article>
         ))}
       </div>
@@ -1706,7 +1872,7 @@ function Admin({ joins, orders, toast }: { joins: JoinReq[]; orders: Order[]; to
         <h3>مين يشوف إيه</h3>
         <table><thead><tr><th></th><th>مستني موافقة</th><th>صيدلية معتمدة</th><th>صاحب المنصة</th><th>عميل دوايا</th></tr></thead>
           <tbody>
-            <tr><td>داشبورد الصيدلية</td><td>لا</td><td>بتاعته بس</td><td>الكل</td><td>لا</td></tr>
+            <tr><td>داشبورد الصيدلية</td><td>لا</td><td>بتاعته بس، حسب دور الموظف</td><td>لا</td><td>لا</td></tr>
             <tr><td>شات العميل والصيدلية</td><td>لا</td><td>شاتها بس</td><td>لا</td><td>شاته بس</td></tr>
             <tr><td>الإدارة العليا</td><td>لا</td><td>لا</td><td>أيوه</td><td>لا</td></tr>
             <tr><td>الصيدليات القريبة والطلب</td><td>لا</td><td>تظهر بعد الاعتماد</td><td>الكل</td><td>أيوه</td></tr>
