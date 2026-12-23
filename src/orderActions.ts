@@ -7,6 +7,7 @@ import {
   type TrustedDecision,
 } from './trustedOrderAcceptClient';
 import { planOrderAction, OrderActionError, type PharmacyAction } from './orderTransaction';
+import { can, type Permission } from './permissions';
 
 /*
  * Pharmacy order-action runner.
@@ -37,6 +38,9 @@ export interface RunnerResult {
 }
 
 export interface RunnerOptions {
+  /** Canonical staff role; checked against permissions.ts before any
+   *  write, so a UI bug cannot hand an employee a decision action. */
+  staffRole?: string;
   /** Required for rejected / cancel / return. */
   reason?: string;
   /** Per-line decisions for accept; omitted = every line available. */
@@ -82,12 +86,31 @@ function requireReason(reason: string | undefined, what: string): string {
   return r;
 }
 
+const ACTION_PERMISSION: Record<string, Permission> = {
+  accepted: 'decideOrders',
+  rejected: 'decideOrders',
+  cancel: 'decideOrders',
+  return: 'decideOrders',
+  preparing: 'progressOrders',
+  delivery: 'progressOrders',
+  delivered: 'progressOrders',
+};
+
 export async function runOrderAction(
   orderId: string,
   action: RunnerAction,
   expectedPharmacyId: string,
   opts: RunnerOptions = {},
 ): Promise<RunnerResult> {
+  const needed = ACTION_PERMISSION[action];
+  if (needed && !can(opts.staffRole || '', needed)) {
+    throw new OrderActionError('forbidden-role',
+      'دورك الحالي ما يسمحش بالإجراء ده، ومفيش حاجة اتغيرت.');
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OrderActionError('offline',
+      'مفيش اتصال دلوقتي، فالإجراء ما اتنفذش ومفيش حاجة اتغيرت. جرّب لما النت يرجع.');
+  }
   if (action === 'accepted') {
     const order = await readCloudOrder(orderId);
     assertOwnPharmacy(order, expectedPharmacyId);
@@ -223,7 +246,16 @@ export async function runOrderAction(
 export async function confirmPaymentReceipt(
   orderId: string,
   expectedPharmacyId: string,
+  staffRole = '',
 ): Promise<RunnerResult> {
+  if (!can(staffRole, 'confirmPaymentReceipt')) {
+    throw new OrderActionError('forbidden-role',
+      'تأكيد استلام الفلوس للمالك/المدير بس، ومفيش حاجة اتغيرت.');
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OrderActionError('offline',
+      'مفيش اتصال دلوقتي، فالتأكيد ما اتسجلش. جرّب لما النت يرجع.');
+  }
   const order = await readCloudOrder(orderId);
   assertOwnPharmacy(order, expectedPharmacyId);
   const idToken = await requireIdToken();

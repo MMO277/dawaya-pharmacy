@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { initializeAuth, getAuth, browserLocalPersistence, indexedDBLocalPersistence, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, type User, type Auth } from 'firebase/auth';
-import { getFirestore, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, connectFirestoreEmulator, limit, orderBy } from 'firebase/firestore';
+import { initializeFirestore, memoryLocalCache, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, connectFirestoreEmulator, limit, orderBy } from 'firebase/firestore';
 
 // Same Firebase project as main Dawaya (dawaya-343f8, Spark free plan).
 // Public web client config copied from main Dawaya firebase.ts.
@@ -47,7 +47,12 @@ try {
   authInstance = getAuth(app);
 }
 export const auth = authInstance;
-export const db = getFirestore(app);
+// Memory-only Firestore cache, deliberately: orders/chat/Rx/inventory
+// are private pharmacy data and must not persist on a shared device
+// after sign-out, and a persisted cache could resurrect stale prices
+// or stock offline. Trade-off, stated in the UI: no offline queue —
+// writes fail closed while disconnected instead of pretending to save.
+export const db = initializeFirestore(app, { localCache: memoryLocalCache() });
 export const googleProvider = new GoogleAuthProvider();
 export { signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, connectAuthEmulator, signOut, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, serverTimestamp, runTransaction, FieldPath, limit, orderBy };
 export type { User };

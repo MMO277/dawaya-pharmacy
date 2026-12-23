@@ -1,38 +1,59 @@
 # Dawaya Pharmacies — Pharmacy System Linking API
 
-Per-pharmacy linking. Each pharmacy generates its own API key in the app
-(Account → ربط سيستم الصيدلية). Only the SHA-256 hash + last 4 chars are
+Status: **not live**. Pharmacy-system sync (API/Webhook, bridge agent,
+periodic files) is fail-closed in the app until a server endpoint
+exists. What works today is the manual Excel/CSV sheet in the
+Inventory tab (matched rows only, applied to Firestore) and manual
+editing. Nothing in the app claims automatic sync.
+
+Per-pharmacy preparation: the pharmacy owner can store API base URL +
+webhook URL and generate an API key in the app (Account → ربط سيستم
+الصيدلية, owner only). Only the SHA-256 hash + last 4 chars are
 stored, in Firestore `commercePharmacyPrivate/{pharmacyId}.linking`
-(`method`, `apiBaseUrl`, `webhookUrl`, `keyHash`, `keyLast4`, `lastSync`).
-Regenerating a key invalidates the old one.
+(`method`, `apiBaseUrl`, `webhookUrl`, `keyHash`, `keyLast4`,
+`lastSync`). Regenerating a key invalidates the old one. URLs are
+shape-validated client-side (HTTPS, public hostname, no credentials,
+no fragment, no private/loopback IP literal) before storage.
 
-## Works today (client-side, in the app)
-- API base URL + webhook URL fields, saved per pharmacy (Firestore + local).
-- API key generation (shown once, hash stored).
-- Connection test: `GET {apiBaseUrl}/health` (Bearer key if just generated),
-  8s timeout, real status/CORS error reported.
-- Webhook ping: `POST {webhookUrl}` with `{"type":"dawaya.ping",...}`.
+## Explicitly disabled (SSRF)
 
-## Pharmacy system must implement
-- `GET {apiBaseUrl}/health` → 200.
-- `POST {webhookUrl}` — receives order events from Dawaya:
-  `order.created`, `order.accepted`, `order.rejected`, `stock.deduct`,
-  `stock.restore`. Header `Authorization: Bearer {apiKey}`.
-  Body: `{type, pharmacyId, orderId, lines:[{barcode,name,qty,price}], at}`.
-  Must allow CORS from `https://dawaya-pharmacy.pages.dev` for browser tests.
-- Bridge/agent and periodic-file methods use the same payloads.
+- The browser never fetches a pharmacy-entered URL: no connection
+  test, no webhook ping, no health check from the client. A browser
+  fetch to a user-chosen URL is an SSRF/exfiltration surface and CSP
+  blocks it anyway; the old test button is locked with that reason.
+- No order-event dispatch, inventory push or order pull exists yet.
 
-## Needs backend (not live yet)
-Server-side endpoints Dawaya must host (Cloudflare Worker or Firebase
-Functions, free tier) with a Firebase service account — cannot run in the
-browser because verifying key hashes and writing other pharmacies' data
-requires privileged access:
-- `POST /api/pharmacy/inventory` — header `Authorization: Bearer {apiKey}`;
-  body `{items:[{barcode,name,ingredient,price,qty,rxOnly}]}`; server hashes
-  key, finds pharmacy, writes `commercePharmacyPrivate/{pharmacyId}.inventories`,
-  sets `linking.lastSync`.
+## Server endpoint required before enabling (main Dawaya)
+
+Host on the existing trusted backend (Cloudflare Worker / Firebase
+Functions, free tier) with privileged Firestore access. Requirements:
+
+- Authenticate the pharmacy API key by hash lookup; scope every
+  read/write to that one pharmacy; rate-limit per pharmacy/IP.
+- Connection test / webhook dispatch SSRF defences: HTTPS only;
+  resolve DNS and block private, loopback, link-local and cloud
+  metadata ranges after resolution with a pinned connection
+  (DNS-rebinding safe); refuse redirects to another origin; ~5s
+  timeout; response-size cap; no Dawaya credentials sent; sign webhook
+  payloads (HMAC with a per-pharmacy secret) with retry/backoff.
+- Inventory push validation: `medId` must exist in the catalogue,
+  price/qty ranges, row cap, merge without wiping fields the push
+  does not own; set `linking.lastSync` only on success.
+
+Endpoints to implement:
+
+- `POST /api/pharmacy/inventory` — pharmacy system pushes inventory
+  `{items:[{medId,barcode,name,ingredient,price,qty,rxOnly}]}` with
+  its API key; writes `commercePharmacyPrivate/{pharmacyId}.inventories`.
 - `GET /api/pharmacy/orders` — pending orders for that pharmacy only.
-- Order-event webhook dispatch from server on order create/accept/reject
-  (reliable retries + signing), instead of browser dispatch.
-- Firestore rules must keep `linking.keyHash` unreadable by other pharmacies
-  and customers.
+- Order-event webhook dispatch on order create/accept/reject:
+  `order.created`, `order.accepted`, `order.rejected`, `stock.deduct`,
+  `stock.restore`. Body `{type, pharmacyId, orderId, lines, at}`.
+- Connection test: server-side `GET {apiBaseUrl}/health` under the
+  SSRF rules above.
+
+## Rules dependency
+
+`linking.keyHash` currently sits in the member-readable private
+document. Main Dawaya rules must move linking to an owner-only
+document before sync is enabled — see `docs/SECURITY_DEPENDENCIES.md`.
