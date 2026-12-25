@@ -113,3 +113,41 @@ export function shouldApplyRemoteOperatingStatus(
   if (Number.isFinite(at) && at > 0 && at < lastLocalChangeAt) return null;
   return remote.operatingStatus;
 }
+
+export interface OperatingStatusSnapshotResolution {
+  /** Status to apply, or null to keep the current local status. */
+  status: OperatingStatus | null;
+  /** True once a server answer settles the state (no eternal loading). */
+  known: boolean;
+}
+
+/**
+ * Resolve one commercePharmacies snapshot into UI state.
+ *
+ * A pharmacy document that exists on the server but has no valid
+ * operatingStatus yet (freshly provisioned / trial pharmacy) is CLOSED
+ * and KNOWN once the snapshot is server-confirmed: fail closed, and the
+ * owner can immediately pick open/busy/closed, which writes the field.
+ * Before this, "known" required the field to already exist while the
+ * only button that writes it stayed disabled until known — a deadlock
+ * that left the app on "بنحمّل حالة التشغيل…" forever.
+ *
+ * A cache-only snapshot never settles a missing/invalid status (the
+ * server may hold a real one), and a missing document stays unknown.
+ * A valid-but-stale remote value keeps the newer local status but is
+ * still known.
+ */
+export function resolveOperatingStatusSnapshot(
+  snap: { exists: boolean; fromCache: boolean; data?: { operatingStatus?: unknown; updatedAt?: unknown } | null },
+  lastLocalChangeAt: number,
+): OperatingStatusSnapshotResolution {
+  const remote = shouldApplyRemoteOperatingStatus(snap.data, lastLocalChangeAt);
+  if (remote) return { status: remote, known: true };
+  if (isOperatingStatus(snap.data?.operatingStatus)) return { status: null, known: true };
+  if (snap.exists && !snap.fromCache) {
+    // Server-confirmed document without a usable status. If the owner
+    // just saved one locally, keep that newer choice; otherwise closed.
+    return { status: lastLocalChangeAt > 0 ? null : 'closed', known: true };
+  }
+  return { status: null, known: false };
+}

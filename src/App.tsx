@@ -26,7 +26,7 @@ import {
 import { unitRulesMirrorPatch } from './unitRules.ts';
 import { resolveStaffRole, ADMIN_ROLES, PHARMACY_ROLES } from './roleResolution';
 import { can, STAFF_ROLE_LABELS } from './permissions';
-import { buildOperatingStatusPatch, shouldApplyRemoteOperatingStatus, type OperatingStatus } from './pharmacyRegistry';
+import { buildOperatingStatusPatch, resolveOperatingStatusSnapshot, type OperatingStatus } from './pharmacyRegistry';
 import {
   buildJoinApplication, buildPromoDoc, clearDpLocalStorage, performSignOut,
   mapJoinApplication, mapPromo, matchSheetRows, mergeInventoryEntry,
@@ -153,7 +153,7 @@ export default function App() {
   const [threads, setThreads] = useState<Thread[]>(seedThreads);
   const [discounts, setDiscounts] = useState<Discount[]>([]);
   const [joins, setJoins] = useState<JoinReq[]>([]);
-  const [openState, setOpenState] = useState<OperatingStatus>('open');
+  const [openState, setOpenState] = useState<OperatingStatus>('closed');
   const [openStateKnown, setOpenStateKnown] = useState(false);
   const openStateChangedAt = useRef(0);
   const [pharmacyName, setPharmacyName] = useState('');
@@ -268,14 +268,25 @@ export default function App() {
       payment: orderPaymentOf(d), total: typeof d.total === 'number' ? d.total : undefined,
       policy, delivery: readDeliverySync(d),
       remoteStatus: String(d.status || '') }); };
-    const onErr = (e: any) => {
-      setFromCache(true);
+    // Staleness is per-listener: the banner shows while ANY listener is
+    // still cache-only, and clears only when every listener has a
+    // server-confirmed snapshot. A single boolean let whichever listener
+    // fired last hide (or fake) the stale warning for all the others.
+    const cacheByListener = new Map<string, boolean>();
+    const publishCacheState = () => setFromCache([...cacheByListener.values()].some(Boolean));
+    const onErr = (e: any, key = 'unknown') => {
+      cacheByListener.set(key, true);
+      publishCacheState();
       setSyncError('تعذر مزامنة بيانات الصيدلية من Firestore، واللي ظاهر ممكن يكون قديم: ' + String(e?.code || e?.message || e));
     };
-    const noteSnapshot = (snap: any) => {
+    const noteSnapshot = (key: string, snap: any) => {
       const cached = Boolean(snap?.metadata?.fromCache);
-      setFromCache(cached);
-      if (!cached) { setLastSyncAt(Date.now()); setSyncError(''); }
+      cacheByListener.set(key, cached);
+      publishCacheState();
+      if (!cached) {
+        setLastSyncAt(Date.now());
+        if (![...cacheByListener.values()].some(Boolean)) setSyncError('');
+      }
     };
     // Bounded, pharmacy-scoped listeners only (see listenerBounds.ts):
     // everything still active + the last 180 days, each capped. Owner/admin
@@ -308,7 +319,7 @@ export default function App() {
         if (listenersDisposed) return;
         listenerUnsubs.push(onSnapshot(qRef, (snap: any) => {
           if (listenersDisposed) return;
-          noteSnapshot(snap);
+          noteSnapshot(key, snap);
           const set = new Map<string, any>();
           snap.docs.forEach((x: any) => set.set(x.id, { id: x.id, ...x.data() }));
           sets.set(key, set);
@@ -317,7 +328,7 @@ export default function App() {
           // Only a not-yet-deployed composite index falls back, to a capped
           // query in the same pharmacy scope. Permission errors stay denied.
           if (!listenersDisposed && fallbackQuery && isMissingIndexError(e)) attach(key, fallbackQuery(), sets, publish);
-          else onErr(e);
+          else onErr(e, key);
         }));
       };
       attach('orders:active',
@@ -359,12 +370,12 @@ export default function App() {
       const patch = unitRulesMirrorPatch(publicUnitRules, privateUnitRules);
       if (patch) {
         void setDoc(doc(db, 'commercePharmacyPrivate', pharmacyId),
-          { pharmacyId, unitRules: patch }, { mergeFields: ['pharmacyId', 'unitRules'] }).catch(onErr);
+          { pharmacyId, unitRules: patch }, { mergeFields: ['pharmacyId', 'unitRules'] }).catch((e: any) => onErr(e, 'inventory'));
       }
     };
     let unsubInv = () => {};
     if (isPharmacy) unsubInv = onSnapshot(doc(db, 'commercePharmacyPrivate', pharmacyId), (snap) => {
-      noteSnapshot(snap);
+      noteSnapshot('inventory', snap);
       privateUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
       maybeRepairUnitRulesMirror();
       const inv: any = snap.data()?.inventories || {};
@@ -373,34 +384,39 @@ export default function App() {
       // Empty/missing inventory clears the list: stale items/prices from
       // an earlier snapshot must not keep selling.
       setItems(list);
-    }, onErr);
+    }, (e: any) => onErr(e, 'inventory'));
     // P1: operating status is registry data, not device data. It lives on
     // commercePharmacies/{canonicalId} so the patient app and every device
     // of the pharmacy see the same open/busy/closed state. Until the first
     // snapshot lands the UI says it is loading instead of guessing.
     let unsubProfile = () => {};
     if (isPharmacy) unsubProfile = onSnapshot(doc(db, 'commercePharmacies', pharmacyId), (snap) => {
-      noteSnapshot(snap);
+      noteSnapshot('profile', snap);
       publicUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
       maybeRepairUnitRulesMirror();
-      const remote = shouldApplyRemoteOperatingStatus(snap.data() as any, openStateChangedAt.current);
-      if (remote) setOpenState(remote);
-      // Unknown until a real registry document with a status arrives.
-      setOpenStateKnown(snap.exists() && Boolean(remote || (snap.data() as any)?.operatingStatus));
+      // A server-confirmed document with no operatingStatus yet (trial
+      // pharmacy) resolves to closed+known so the owner can pick a
+      // state; requiring the field first deadlocked the loading label.
+      const resolved = resolveOperatingStatusSnapshot(
+        { exists: snap.exists(), fromCache: Boolean(snap.metadata?.fromCache), data: snap.data() as any },
+        openStateChangedAt.current,
+      );
+      if (resolved.status) setOpenState(resolved.status);
+      setOpenStateKnown(resolved.known);
       const prepRemote = Number((snap.data() as any)?.prepMinutes);
       if (Number.isFinite(prepRemote) && prepRemote > 0) setPrep(prepRemote);
       const feeRemote = (snap.data() as any)?.deliveryFee;
       setDeliveryFee(typeof feeRemote === 'number' && Number.isFinite(feeRemote) ? feeRemote : null);
       setPharmacyName(String((snap.data() as any)?.nameAr || (snap.data() as any)?.name || (snap.data() as any)?.pharmacyName || ''));
-    }, onErr);
+    }, (e: any) => onErr(e, 'profile'));
     // Discount codes: commercePromos scoped to this pharmacy (the same
     // documents main Dawaya checkout reads). No local copy.
     let unsubPromos = () => {};
     if (isPharmacy && can(staffRole, 'manageDiscounts')) unsubPromos = onSnapshot(
       query(collection(db, 'commercePromos'), where('scope', '==', pharmacyId), limit(100)),
-      (snap) => { noteSnapshot(snap); setDiscounts(snap.docs.map((d) => mapPromo(d.id, d.data()))
+      (snap) => { noteSnapshot('promos', snap); setDiscounts(snap.docs.map((d) => mapPromo(d.id, d.data()))
         .sort((a, b) => a.code.localeCompare(b.code))); },
-      onErr,
+      (e: any) => onErr(e, 'promos'),
     );
     else setDiscounts([]);
     // Join applications: owner/admin only (rules: applicant, regional
@@ -411,7 +427,7 @@ export default function App() {
       query(collection(db, 'pharmacyApplications'), limit(100)),
       (snap) => setJoins(snap.docs.map((d) => mapJoinApplication(d.id, d.data()))
         .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))),
-      onErr,
+      (e: any) => onErr(e, 'joins'),
     );
     else setJoins([]);
     return () => { unsubOrders(); unsubRx(); unsubInv(); unsubProfile(); unsubPromos(); unsubJoins(); };
@@ -488,7 +504,7 @@ export default function App() {
       return;
     }
     setItems([]); setOrders([]); setThreads([]); setDiscounts([]); setJoins([]);
-    setOpenState('open'); setOpenStateKnown(false); openStateChangedAt.current = 0;
+    setOpenState('closed'); setOpenStateKnown(false); openStateChangedAt.current = 0;
     setStaffRole(''); setDeliveryFee(null); setFromCache(false); setLastSyncAt(0);
     setPharmacyId(''); setPharmacyName('');
     setSyncError(''); setPrep(20); setTab('orders'); setShowNotifs(false);

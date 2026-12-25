@@ -6,6 +6,7 @@ import {
   findDuplicateApplication,
   buildOperatingStatusPatch,
   shouldApplyRemoteOperatingStatus,
+  resolveOperatingStatusSnapshot,
   PHARMACY_SELF_SYNC_FIELDS,
 } from '../src/pharmacyRegistry.ts';
 
@@ -69,4 +70,43 @@ test('stale remote operating status cannot override a newer local change', () =>
   assert.equal(shouldApplyRemoteOperatingStatus({ operatingStatus: 'closed', updatedAt: 300 }, 200), 'closed');
   assert.equal(shouldApplyRemoteOperatingStatus({ operatingStatus: 'bogus', updatedAt: 300 }, 0), null);
   assert.equal(shouldApplyRemoteOperatingStatus(null, 0), null);
+});
+
+test('server-confirmed pharmacy doc without operatingStatus resolves closed+known (no loading deadlock)', () => {
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: true, fromCache: false, data: { nameAr: 'صيدلية تجريبية' } }, 0),
+    { status: 'closed', known: true },
+  );
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: true, fromCache: false, data: { operatingStatus: 'bogus' } }, 0),
+    { status: 'closed', known: true },
+  );
+});
+
+test('cache-only or missing-doc snapshots never settle a missing operatingStatus', () => {
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: true, fromCache: true, data: {} }, 0),
+    { status: null, known: false },
+  );
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: false, fromCache: false, data: null }, 0),
+    { status: null, known: false },
+  );
+});
+
+test('valid remote status wins; stale valid remote keeps local choice but is known', () => {
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: true, fromCache: true, data: { operatingStatus: 'busy', updatedAt: 300 } }, 0),
+    { status: 'busy', known: true },
+  );
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: true, fromCache: false, data: { operatingStatus: 'open', updatedAt: 100 } }, 200),
+    { status: null, known: true },
+  );
+  // Owner just saved locally; a server snapshot still missing the field
+  // must not flip them back to closed.
+  assert.deepEqual(
+    resolveOperatingStatusSnapshot({ exists: true, fromCache: false, data: {} }, 200),
+    { status: null, known: true },
+  );
 });
