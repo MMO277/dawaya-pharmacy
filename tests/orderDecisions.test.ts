@@ -104,3 +104,18 @@ test('catalogue: parse index rows, search caps results, same ingredient first, i
   const sameOnly = searchCatalogue(entries, '', 'Ibuprofen', new Set());
   assert.deepEqual(sameOnly.map((h) => h.id), ['eg-3']);
 });
+
+test('unknown/missing status fails closed, never a fresh actionable order', async () => {
+  const { canDecideLines: decide, canReject: reject, canReturn: ret } =
+    await import('../src/orderDecisions.ts');
+  for (const raw of ['', 'bogus_status', 'PENDING']) {
+    assert.equal(mapRemoteOrderStatus(raw), 'unknown', raw);
+    assert.equal(decide(mapRemoteOrderStatus(raw)), false, raw);
+    assert.equal(reject(mapRemoteOrderStatus(raw)), false, raw);
+    assert.equal(ret(mapRemoteOrderStatus(raw)), false, raw);
+  }
+  assert.equal(mapRemoteOrderStatus('failed_delivery'), 'delivery_failed');
+  assert.equal(mapRemoteOrderStatus('not_received'), 'delivery_failed');
+  assert.equal(canReject('delivery_failed'), false);
+  assert.equal(canDecideLines('delivery_failed'), false);
+});

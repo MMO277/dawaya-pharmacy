@@ -39,6 +39,8 @@ export type Permission =
   | 'viewOrders'
   | 'decideOrders'
   | 'progressOrders'
+  | 'reportFailedDelivery'
+  | 'assignCourier'
   | 'confirmPaymentReceipt'
   | 'viewChat'
   | 'markChatRead'
@@ -57,27 +59,27 @@ export type Permission =
 
 const MATRIX: Record<string, readonly Permission[]> = {
   pharmacy_owner: [
-    'viewOrders', 'decideOrders', 'progressOrders', 'confirmPaymentReceipt',
-    'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
+    'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
+    'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings', 'manageLinking',
   ],
   pharmacy_manager: [
-    'viewOrders', 'decideOrders', 'progressOrders', 'confirmPaymentReceipt',
-    'viewChat', 'markChatRead', 'sendChat',
+    'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
+    'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings',
   ],
   pharmacist: [
-    'viewOrders', 'decideOrders', 'progressOrders',
+    'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
     'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
     'viewInventory', 'editInventoryClinical',
     'manageOperating',
   ],
   pharmacy_employee: [
-    'viewOrders', 'progressOrders',
+    'viewOrders', 'progressOrders', 'assignCourier',
     'viewChat',
     'viewInventory',
   ],

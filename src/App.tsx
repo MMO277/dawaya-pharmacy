@@ -10,6 +10,7 @@ import {
   isMissingIndexError, listenerWindowCutoff, unionListenerDocs,
 } from './listenerBounds';
 import { runOrderAction, confirmPaymentReceipt } from './orderActions';
+import { readOrderPolicyFields, type OrderPolicyFields } from './orderPolicy.ts';
 import {
   PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, orderPaymentOf,
   normalizeEgyptianMobile, normalizeInstapayId, normalizePaymentMethods,
@@ -77,6 +78,11 @@ interface Order {
   rejectionReason?: string; returnReason?: string; deducted?: boolean;
   rating?: number; discount?: string;
   payment?: OrderPayment; total?: number; remoteStatus?: string;
+  // Fake-order policy data layer (contacts / cancelledBy / not-received /
+  // courier / customer standing), read from the server-stamped document.
+  // Data only for now: no screen renders it until a before/after design
+  // is approved, so nothing visual changes with this field.
+  policy?: OrderPolicyFields;
 }
 interface Msg { from: 'customer' | 'pharmacy' | 'admin'; text: string; time: string; rx?: boolean }
 interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; rxImage: string; messages: Msg[] }
@@ -239,7 +245,8 @@ export default function App() {
             price: Number(l.alternativePrice ?? l.alternative?.price ?? l.alternative?.unitPrice ?? 0) || undefined }
         : undefined,
     });
-    const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '',
+    const mapOrder = (d: any): Order => { const policy = readOrderPolicyFields(d);
+      return ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: policy.contacts.phone,
       lines: (d.items || []).map(mapLine),
       customLines: (Array.isArray(d.customItems) ? d.customItems : []).map((c: any): CustomLine => ({
         customId: String(c.customId || ''), name: String(c.name || ''), qty: Number(c.qty || 0),
@@ -248,11 +255,13 @@ export default function App() {
         pricingStatus: ['priced', 'rejected'].includes(c.pricingStatus) ? c.pricingStatus : 'pending_pharmacy',
         availability: ['available', 'unavailable'].includes(c.availability) ? c.availability : 'pending',
       })),
-      status: mapRemoteOrderStatus(String(d.status || 'pending')), createdAt: d.time || '',
+      // Missing/unknown status stays unknown (fail closed), never 'new'.
+      status: mapRemoteOrderStatus(String(d.status || '')), createdAt: d.time || '',
       createdAtMs: Number(d.createdAt || d.updatedAt || 0), rating: d.rating?.stars,
-      rejectionReason: d.rejectionReason || d.cancelReason || '', returnReason: d.returnReason || '', deducted: d.deducted === true,
+      rejectionReason: d.rejectionReason || policy.cancelledBy.reason || '', returnReason: d.returnReason || '', deducted: d.deducted === true,
       payment: orderPaymentOf(d), total: typeof d.total === 'number' ? d.total : undefined,
-      remoteStatus: String(d.status || 'pending') });
+      policy,
+      remoteStatus: String(d.status || '') }); };
     const onErr = (e: any) => {
       setFromCache(true);
       setSyncError('تعذر مزامنة بيانات الصيدلية من Firestore، واللي ظاهر ممكن يكون قديم: ' + String(e?.code || e?.message || e));

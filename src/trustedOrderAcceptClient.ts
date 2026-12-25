@@ -5,6 +5,13 @@
  *   POST {base}/api/pharmacy/orders/:id/accept  { mode: 'partial', decisions: [{ medId, availability, alternativeMedId? }] }
  *   POST {base}/api/pharmacy/orders/:id/cancel  { reason }
  *   POST {base}/api/pharmacy/orders/:id/return  { reason }
+ *   POST {base}/api/pharmacy/orders/:id/failed-delivery
+ *        { reasonCode, note, contactAttempts, feeResponsibility }
+ *   POST {base}/api/pharmacy/orders/:id/assign-courier  { courierId }
+ * Failed-delivery / courier assignment are trusted-endpoint only too:
+ * they move stock back and create fee-liability / fake-order evidence,
+ * so there is no direct-Firestore fallback. Until main Dawaya serves
+ * those routes the call fails closed (HTTP error, nothing changed).
  *
  * Base URL: VITE_TRUSTED_ACCEPT_BASE_URL when set (staging), otherwise
  * https://dawaya.online. There is NO silent direct-Firestore fallback for
@@ -13,6 +20,11 @@
  * (a fallback could double-deduct if the server committed but the
  * response was lost).
  */
+import {
+  buildFailedDeliveryPayload, validateCourierAssignment,
+  validateFailedDeliveryInput, type FailedDeliveryInput,
+} from './orderPolicy.ts';
+
 export interface TrustedOrderResult { ok: boolean; status?: string; already?: boolean; message: string; error?: string }
 
 export type TrustedAvailability = 'available' | 'unavailable' | 'alternative';
@@ -66,17 +78,21 @@ export function mapTrustedDecisions(
   });
 }
 
-type TrustedAction = 'accept' | 'cancel' | 'return';
+type TrustedAction = 'accept' | 'cancel' | 'return' | 'failed-delivery' | 'assign-courier';
 
 const ACTION_FAIL_AR: Record<TrustedAction, string> = {
   accept: 'قبول الطلب ما كملش، ومفيش حاجة اتغيرت.',
   cancel: 'إلغاء الطلب ما كملش، ومفيش حاجة اتغيرت.',
   return: 'تسجيل المرتجع ما كملش، ومفيش حاجة اتغيرت.',
+  'failed-delivery': 'تسجيل فشل التوصيل ما كملش، ومفيش حاجة اتغيرت.',
+  'assign-courier': 'تعيين المندوب ما كملش، ومفيش حاجة اتغيرت.',
 };
 const ACTION_OK_AR: Record<TrustedAction, string> = {
   accept: 'تم قبول الطلب.',
   cancel: 'اتلغى الطلب.',
   return: 'اتسجل المرتجع ورجع للمخزون.',
+  'failed-delivery': 'اتسجل فشل التوصيل.',
+  'assign-courier': 'اتعين المندوب على الطلب.',
 };
 
 async function postTrustedOrderAction(args: {
@@ -157,6 +173,47 @@ export async function returnOrderViaTrustedWorker(args: {
   fetchFn?: typeof fetch;
 }): Promise<TrustedOrderResult> {
   return postTrustedOrderAction({ ...args, action: 'return', body: { reason: String(args.reason || '').trim() } });
+}
+
+/**
+ * Report a failed delivery (customer did not receive) with a structured
+ * reason code. Validated locally first; an invalid report never reaches
+ * the network. The server restores stock exactly once and records the
+ * fee-liability / fake-order evidence for review.
+ */
+export async function failedDeliveryViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  input: FailedDeliveryInput;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult> {
+  const invalid = validateFailedDeliveryInput(args.input || ({} as FailedDeliveryInput));
+  if (invalid) return { ok: false, error: 'INVALID_FAILED_DELIVERY', message: invalid };
+  return postTrustedOrderAction({
+    orderId: args.orderId, idToken: args.idToken,
+    baseUrl: args.baseUrl, fetchFn: args.fetchFn,
+    action: 'failed-delivery',
+    body: { ...buildFailedDeliveryPayload(args.input) },
+  });
+}
+
+/** Assign a courier to an accepted order via the trusted endpoint. */
+export async function assignCourierViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  courierId: string;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult> {
+  const invalid = validateCourierAssignment({ courierId: args.courierId });
+  if (invalid) return { ok: false, error: 'INVALID_COURIER', message: invalid };
+  return postTrustedOrderAction({
+    orderId: args.orderId, idToken: args.idToken,
+    baseUrl: args.baseUrl, fetchFn: args.fetchFn,
+    action: 'assign-courier',
+    body: { courierId: String(args.courierId).trim() },
+  });
 }
 
 /**

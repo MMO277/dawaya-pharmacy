@@ -187,7 +187,7 @@ export function planOrderAction(args: {
     throw new OrderActionError('other-pharmacy', 'الطلب ده بتاع صيدلية تانية، ما تقدرش تتصرف فيه.');
   }
 
-  const status = String(order.status || 'pending');
+  const status = String(order.status || '').trim();
   const inventories: AnyDoc = (privateData && privateData.inventories) || {};
   // Per-medicine merge (Phase 3.4): the public document is the canonical
   // authored unitRules; the private doc holds a sanitized conversion

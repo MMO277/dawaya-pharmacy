@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ACTIVE_REMOTE_ORDER_STATUSES,
   ORDER_RX_LISTENER_WINDOW_MS,
   isMissingIndexError,
   listenerWindowCutoff,
@@ -36,4 +37,10 @@ test('periodic sync stops while the tab is hidden', () => {
   assert.equal(shouldRunPeriodicSync('hidden'), false);
   assert.equal(shouldRunPeriodicSync('visible'), true);
   assert.equal(shouldRunPeriodicSync(undefined), true);
+});
+
+test('failed-delivery orders stay on the active working list', () => {
+  for (const s of ['failed_delivery', 'delivery_failed', 'not_received']) {
+    assert.ok((ACTIVE_REMOTE_ORDER_STATUSES as readonly string[]).includes(s), s);
+  }
 });

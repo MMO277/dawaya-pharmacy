@@ -1,13 +1,19 @@
 import { auth, db, doc, getDoc, runTransaction } from './firebase';
 import {
   acceptOrderViaTrustedWorker,
+  assignCourierViaTrustedWorker,
   cancelOrderViaTrustedWorker,
+  failedDeliveryViaTrustedWorker,
   returnOrderViaTrustedWorker,
   paymentConfirmViaTrustedWorker,
   type TrustedDecision, type TrustedCustomDecision,
 } from './trustedOrderAcceptClient';
 import { planOrderAction, OrderActionError, type PharmacyAction } from './orderTransaction';
 import { can, type Permission } from './permissions';
+import {
+  canAssignCourier, canReportFailedDelivery, validateCourierAssignment,
+  validateFailedDeliveryInput, type FailedDeliveryInput,
+} from './orderPolicy.ts';
 
 /*
  * Pharmacy order-action runner.
@@ -116,7 +122,7 @@ export async function runOrderAction(
   if (action === 'accepted') {
     const order = await readCloudOrder(orderId);
     assertOwnPharmacy(order, expectedPharmacyId);
-    const status = String(order.status || 'pending');
+    const status = String(order.status || '').trim();
     if (status === 'awaiting_customer') {
       throw new OrderActionError('awaiting-customer', 'الطلب مستني موافقة العميل على البديل، ما ينفعش يتقبل قبل رده.');
     }
@@ -183,7 +189,7 @@ export async function runOrderAction(
       const order: Record<string, any> | null = snap.exists() ? { id: snap.id, ...snap.data() } : null;
       if (!order) throw new OrderActionError('order-not-found', 'الطلب ده مش موجود في السحابة، حدّث الصفحة وجرب تاني.');
       assertOwnPharmacy(order, expectedPharmacyId);
-      const status = String(order.status || 'pending');
+      const status = String(order.status || '').trim();
       if (['rejected', 'cancelled'].includes(status)) {
         return { noop: true, remoteStatus: status, message: 'الطلب ده مقفول قبل كده، ومفيش تغيير حصل.' };
       }
@@ -207,7 +213,7 @@ export async function runOrderAction(
           : `رفض الطلب ما كملش في السحابة ومفيش حاجة اتغيرت. جرّب تاني.${code ? ` (${code})` : ''}`);
     });
     if (rerouteToCancel) {
-      return runOrderAction(orderId, 'cancel', expectedPharmacyId, { reason });
+      return runOrderAction(orderId, 'cancel', expectedPharmacyId, { reason, staffRole: opts.staffRole });
     }
     return outcome;
   }
@@ -271,6 +277,84 @@ export async function confirmPaymentReceipt(
   return {
     noop: Boolean(result.already),
     remoteStatus: result.status || String(order.status || ''),
+    message: result.message,
+  };
+}
+
+/**
+ * Report a failed delivery (customer did not receive) via the trusted
+ * endpoint only. The stage is checked against the cloud order first —
+ * only an order actually out for delivery may be reported — and the
+ * structured reason/attempts are validated before any network call.
+ * Stock restoration, fee liability and any customer-standing change
+ * are the server's decision after review, never this app's.
+ */
+export async function reportFailedDelivery(
+  orderId: string,
+  expectedPharmacyId: string,
+  staffRole: string,
+  input: FailedDeliveryInput,
+): Promise<RunnerResult> {
+  if (!can(staffRole, 'reportFailedDelivery')) {
+    throw new OrderActionError('forbidden-role',
+      'تسجيل فشل التوصيل للمالك/المدير/الصيدلي بس، ومفيش حاجة اتغيرت.');
+  }
+  const invalid = validateFailedDeliveryInput(input || ({} as FailedDeliveryInput));
+  if (invalid) throw new OrderActionError('invalid-failed-delivery', invalid);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OrderActionError('offline',
+      'مفيش اتصال دلوقتي، ففشل التوصيل ما اتسجلش. جرّب لما النت يرجع.');
+  }
+  const order = await readCloudOrder(orderId);
+  assertOwnPharmacy(order, expectedPharmacyId);
+  const status = String(order.status || '').trim();
+  if (!canReportFailedDelivery(status)) {
+    throw new OrderActionError('invalid-transition',
+      'فشل التوصيل بيتسجل بس لما الطلب يكون طلع للتوصيل فعلًا، حدّث الصفحة وراجع حالة الطلب.');
+  }
+  const idToken = await requireIdToken();
+  const result = await failedDeliveryViaTrustedWorker({ orderId, idToken, input });
+  if (!result.ok) throw new OrderActionError(result.error || 'trusted-failed-delivery-failed', result.message);
+  return {
+    noop: Boolean(result.already),
+    remoteStatus: result.status || 'failed_delivery',
+    message: result.message,
+  };
+}
+
+/**
+ * Assign a courier to an accepted order via the trusted endpoint only.
+ * Closed/unknown order states fail closed before any network call.
+ */
+export async function assignCourier(
+  orderId: string,
+  expectedPharmacyId: string,
+  staffRole: string,
+  courierId: string,
+): Promise<RunnerResult> {
+  if (!can(staffRole, 'assignCourier')) {
+    throw new OrderActionError('forbidden-role',
+      'دورك الحالي ما يسمحش بتعيين مندوب، ومفيش حاجة اتغيرت.');
+  }
+  const invalid = validateCourierAssignment({ courierId });
+  if (invalid) throw new OrderActionError('invalid-courier', invalid);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OrderActionError('offline',
+      'مفيش اتصال دلوقتي، فتعيين المندوب ما اتسجلش. جرّب لما النت يرجع.');
+  }
+  const order = await readCloudOrder(orderId);
+  assertOwnPharmacy(order, expectedPharmacyId);
+  const status = String(order.status || '').trim();
+  if (!canAssignCourier(status)) {
+    throw new OrderActionError('invalid-transition',
+      'تعيين المندوب بيكون بعد قبول الطلب وقبل ما يقفل، حدّث الصفحة وراجع حالة الطلب.');
+  }
+  const idToken = await requireIdToken();
+  const result = await assignCourierViaTrustedWorker({ orderId, idToken, courierId });
+  if (!result.ok) throw new OrderActionError(result.error || 'trusted-assign-courier-failed', result.message);
+  return {
+    noop: Boolean(result.already),
+    remoteStatus: result.status || status,
     message: result.message,
   };
 }

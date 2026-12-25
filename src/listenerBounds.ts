@@ -87,4 +87,7 @@ export function shouldRunPeriodicSync(
 export const ACTIVE_REMOTE_ORDER_STATUSES = [
   'pending', 'new', 'seen', 'awaiting_customer', 'accepted',
   'ready', 'partial_ready', 'preparing', 'picked_up', 'delivery',
+  // Failed delivery still needs pharmacy follow-up (stock back, fee
+  // liability review), so it stays on the working list however old.
+  'failed_delivery', 'delivery_failed', 'not_received',
 ] as const;
