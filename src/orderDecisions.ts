@@ -16,7 +16,7 @@
 export type UiOrderStatus =
   | 'new' | 'seen' | 'awaiting_customer' | 'accepted' | 'preparing'
   | 'delivery' | 'delivered' | 'rejected' | 'cancelled' | 'customer_declined'
-  | 'returned' | 'partial_return' | 'rerouted';
+  | 'returned' | 'partial_return' | 'rerouted' | 'delivery_failed' | 'unknown';
 
 export const ORDER_STATUS_LABEL: Record<UiOrderStatus, string> = {
   new: 'جديد — مستني قبول',
@@ -32,9 +32,16 @@ export const ORDER_STATUS_LABEL: Record<UiOrderStatus, string> = {
   returned: 'مرتجع — رجع للمخزون',
   partial_return: 'مرتجع جزئي — رجع جزء للمخزون',
   rerouted: 'اتحوّل لصيدلية تانية',
+  delivery_failed: 'فشل التوصيل — العميل لم يستلم',
+  unknown: 'حالة غير معروفة — راجع الطلب',
 };
 
-/** Map a raw commerceOrders.status to the UI status. Unknown = new. */
+/**
+ * Map a raw commerceOrders.status to the UI status. Unknown or missing
+ * statuses fail closed as 'unknown': they must never look like a fresh
+ * order, or the UI would offer accept/reject on a state nobody here
+ * understands (canDecideLines/canReject/canReturn all reject it).
+ */
 export function mapRemoteOrderStatus(raw: string): UiOrderStatus {
   const map: Record<string, UiOrderStatus> = {
     pending: 'new',
@@ -54,8 +61,12 @@ export function mapRemoteOrderStatus(raw: string): UiOrderStatus {
     returned: 'returned',
     partial_return: 'partial_return',
     rerouted: 'rerouted',
+    failed_delivery: 'delivery_failed',
+    delivery_failed: 'delivery_failed',
+    not_received: 'delivery_failed',
+    customer_not_received: 'delivery_failed',
   };
-  return map[String(raw || 'pending')] || 'new';
+  return map[String(raw || '').trim()] || 'unknown';
 }
 
 /** Reject is only offered before acceptance/deduction. */

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_TRUSTED_BASE_URL, acceptOrderViaTrustedWorker, cancelOrderViaTrustedWorker,
+  assignCourierViaTrustedWorker, failedDeliveryViaTrustedWorker,
   mapTrustedCustomDecisions, mapTrustedDecisions, returnOrderViaTrustedWorker, trustedAcceptEnabled, trustedBaseUrl,
 } from '../src/trustedOrderAcceptClient.ts';
 
@@ -112,4 +113,51 @@ test('custom decisions: price only on available special lines, nothing smuggled'
   });
   assert.deepEqual(JSON.parse(seen.opts.body).customDecisions,
     [{ customId: 'custom-1', availability: 'available', unitPrice: 40 }]);
+});
+
+test('failed delivery posts the structured payload; invalid input never reaches network', async () => {
+  let seen: any;
+  const fetchFn = (async (url: any, opts: any) => {
+    seen = { url, body: JSON.parse(opts.body) };
+    return fakeResp(true, 200, { ok: true, status: 'failed_delivery' });
+  }) as any;
+  const r = await failedDeliveryViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', baseUrl: 'https://s.example', fetchFn,
+    input: { reasonCode: 'customer_unreachable', note: '  ثلاث مكالمات  ', contactAttempts: 3 },
+  });
+  assert.equal(seen.url, 'https://s.example/api/pharmacy/orders/o1/failed-delivery');
+  assert.deepEqual(seen.body, {
+    reasonCode: 'customer_unreachable', note: 'ثلاث مكالمات',
+    contactAttempts: 3, feeResponsibility: 'customer',
+  });
+  assert.deepEqual([r.ok, r.status], [true, 'failed_delivery']);
+  let calls = 0;
+  const counting = (async () => { calls++; return fakeResp(true, 200, { ok: true }); }) as any;
+  const bad = await failedDeliveryViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', baseUrl: 'https://s.example', fetchFn: counting,
+    input: { reasonCode: 'customer_unreachable', contactAttempts: 0 },
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(calls, 0);
+});
+
+test('assign courier posts {courierId}; empty id never reaches network', async () => {
+  let seen: any;
+  const fetchFn = (async (url: any, opts: any) => {
+    seen = { url, body: JSON.parse(opts.body) };
+    return fakeResp(true, 200, { ok: true, status: 'picked_up' });
+  }) as any;
+  const r = await assignCourierViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', courierId: ' courier-1 ',
+    baseUrl: 'https://s.example', fetchFn,
+  });
+  assert.equal(seen.url, 'https://s.example/api/pharmacy/orders/o1/assign-courier');
+  assert.deepEqual(seen.body, { courierId: 'courier-1' });
+  assert.equal(r.ok, true);
+  let calls = 0;
+  const counting = (async () => { calls++; return fakeResp(true, 200, { ok: true }); }) as any;
+  assert.equal((await assignCourierViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', courierId: '', baseUrl: 'https://s.example', fetchFn: counting,
+  })).ok, false);
+  assert.equal(calls, 0);
 });

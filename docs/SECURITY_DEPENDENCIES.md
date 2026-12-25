@@ -119,3 +119,34 @@ in-app notifications while open.
   secrets (`ANDROID_RELEASE_SIGNING.md`). Existing debug-signed
   installs need one uninstall/reinstall. Remove the debug fingerprint
   from Firebase after transition.
+
+## Fake-order policy (client support landed; server decides)
+
+This app now reads the structured policy fields off `commerceOrders`
+(`src/orderPolicy.ts`: contacts, `cancelledBy`, not-received /
+failed-delivery, courier, customer standing / prepaid-required) and
+can send two trusted-endpoint reports. No screen renders the new data
+and no button calls the new services yet — that UI needs approved
+before/after pictures first. Nothing here decides a warning,
+restriction, prepayment requirement or ban; those stay server-side
+after review.
+
+Main Dawaya must serve, authorizing the assigned pharmacy's
+owner/manager/pharmacist (failed delivery) and dispatch roles
+(assign courier), validating stage and fields server-side, restoring
+stock exactly once, and failing closed while commerce is closed:
+
+- `POST /api/pharmacy/orders/:id/failed-delivery`
+  `{ reasonCode, note, contactAttempts, feeResponsibility }` where
+  `reasonCode` is one of `customer_unreachable`, `customer_absent`,
+  `customer_refused`, `wrong_address`, `address_inaccessible`,
+  `pharmacy_error`, `courier_error`, `other`. `feeResponsibility`
+  (`customer` / `pharmacy` / `review`) is only the client's proposal;
+  the server records the reviewed liability. Only from
+  `picked_up`/`delivery`.
+- `POST /api/pharmacy/orders/:id/assign-courier` `{ courierId }`,
+  only after acceptance and before the order closes; the courier must
+  belong to the same pharmacy.
+
+Until those routes exist the client calls fail closed (HTTP error,
+nothing changed) — there is no direct-Firestore fallback.

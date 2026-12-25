@@ -96,3 +96,17 @@ test('linking settings live only in owner-only commercePharmacyLinkingPrivate', 
     assert.equal(can(role, 'manageLinking'), false, role);
   }
 });
+
+test('failed-delivery evidence is decide-level; courier assignment is dispatch-level', () => {
+  for (const r of ['pharmacy_owner', 'pharmacy_manager', 'pharmacist']) {
+    assert.equal(can(r, 'reportFailedDelivery'), true, r);
+    assert.equal(can(r, 'assignCourier'), true, r);
+  }
+  // Employee may dispatch a courier but may not create fake-order evidence.
+  assert.equal(can('pharmacy_employee', 'assignCourier'), true);
+  assert.equal(can('pharmacy_employee', 'reportFailedDelivery'), false);
+  for (const r of ['owner', 'admin', 'chain_owner', '']) {
+    assert.equal(can(r, 'reportFailedDelivery'), false, r);
+    assert.equal(can(r, 'assignCourier'), false, r);
+  }
+});

@@ -27,7 +27,7 @@
     "typecheck": "tsc --noEmit",
     "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name dawaya-pharmacy",
     "pages:dev": "npx wrangler pages dev dist",
-    "test": "node --test tests/orderTransaction.test.ts tests/unitRules.test.ts tests/roleResolution.test.ts tests/pharmacyRegistry.test.ts tests/trustedOrderAcceptClient.test.ts tests/orderDecisions.test.ts tests/authErrors.test.ts tests/securityConfig.test.ts tests/listenerBounds.test.ts tests/paymentMethods.test.ts tests/pharmacyOps.test.ts tests/permissions.test.ts"
+    "test": "node --test tests/orderTransaction.test.ts tests/unitRules.test.ts tests/roleResolution.test.ts tests/pharmacyRegistry.test.ts tests/trustedOrderAcceptClient.test.ts tests/orderDecisions.test.ts tests/authErrors.test.ts tests/securityConfig.test.ts tests/listenerBounds.test.ts tests/paymentMethods.test.ts tests/pharmacyOps.test.ts tests/permissions.test.ts tests/orderPolicy.test.ts"
   },
   "type": "module",
   "version": "0.2.0"
