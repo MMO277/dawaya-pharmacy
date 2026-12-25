@@ -175,6 +175,31 @@ export function mapPromo(id: string, d: any): DiscountView {
 
 /** Remove every dp-* key (this app's local state) and nothing else.
  *  Firebase auth persistence keys are not dp-*; signOut handles those. */
+export interface SignOutResult { nativeFailed: boolean; localClearFailed: boolean }
+
+/** Sign out without faking success: the web session must actually be
+ *  gone (web signOut resolved AND no current user remains) or this
+ *  throws and the caller must keep the signed-in UI. A native-only or
+ *  local-storage failure is reported in the result so the UI can warn
+ *  instead of silently claiming a clean logout. */
+export async function performSignOut(deps: {
+  isNative: boolean;
+  nativeSignOut: () => Promise<unknown>;
+  webSignOut: () => Promise<unknown>;
+  currentUser: () => unknown;
+  clearLocal: () => void;
+}): Promise<SignOutResult> {
+  let nativeFailed = false;
+  if (deps.isNative) {
+    try { await deps.nativeSignOut(); } catch { nativeFailed = true; }
+  }
+  await deps.webSignOut();
+  if (deps.currentUser()) throw new Error('sign-out-session-remains');
+  let localClearFailed = false;
+  try { deps.clearLocal(); } catch { localClearFailed = true; }
+  return { nativeFailed, localClearFailed };
+}
+
 export function clearDpLocalStorage(storage: {
   length: number;
   key: (i: number) => string | null;

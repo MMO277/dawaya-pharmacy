@@ -15,6 +15,13 @@ test('employee is counter-only: no decisions, prices, payment, linking, discount
   for (const p of ['viewOrders', 'progressOrders', 'viewChat', 'viewInventory'] as const) {
     assert.equal(can('pharmacy_employee', p), true, p);
   }
+  // Viewing a thread must not mark it read for the whole pharmacy.
+  assert.equal(can('pharmacy_employee', 'markChatRead'), false);
+  for (const r of ['pharmacy_owner', 'pharmacy_manager', 'pharmacist']) {
+    assert.equal(can(r, 'markChatRead'), true, r);
+  }
+  const app = read('src/App.tsx');
+  assert.ok(app.includes("if (!can(staffRole, 'markChatRead')) return;"));
 });
 
 test('pharmacist is clinical-only: no prices, payment, linking, discounts, reports', () => {

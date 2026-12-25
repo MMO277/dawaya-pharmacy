@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
-import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, runTransaction, limit, orderBy, type User } from './firebase';
+import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, runTransaction, writeBatch, limit, orderBy, type User } from './firebase';
 import {
   ACTIVE_REMOTE_ORDER_STATUSES, ACTIVE_RX_STATUSES,
   ORDER_ACTIVE_LISTENER_LIMIT, ORDER_RECENT_LISTENER_LIMIT,
@@ -26,7 +26,7 @@ import { resolveStaffRole, ADMIN_ROLES, PHARMACY_ROLES } from './roleResolution'
 import { can, STAFF_ROLE_LABELS } from './permissions';
 import { buildOperatingStatusPatch, shouldApplyRemoteOperatingStatus, type OperatingStatus } from './pharmacyRegistry';
 import {
-  buildJoinApplication, buildPromoDoc, clearDpLocalStorage,
+  buildJoinApplication, buildPromoDoc, clearDpLocalStorage, performSignOut,
   mapJoinApplication, mapPromo, matchSheetRows, mergeInventoryEntry,
   normalizePromoCode, parseInventorySheet, planRxReply, rxUnreadCount,
   validateChatText, validateDeliveryFee, validateJoinForm, validateLinkingUrl,
@@ -109,9 +109,13 @@ const egp = (n: number) => `${n.toLocaleString('ar-EG')} ج.م`;
 // pharmacy that just signed out and must never surface for the next account
 // on a shared device (legacy keys from older builds).
 async function signOutEverywhere() {
-  try { if (Capacitor.isNativePlatform()) await FirebaseAuthentication.signOut(); } catch { /* ignore */ }
-  await signOut(auth).catch(() => {});
-  try { clearDpLocalStorage(localStorage); } catch { /* ignore */ }
+  return performSignOut({
+    isNative: Capacitor.isNativePlatform(),
+    nativeSignOut: () => FirebaseAuthentication.signOut(),
+    webSignOut: () => signOut(auth),
+    currentUser: () => auth.currentUser,
+    clearLocal: () => clearDpLocalStorage(localStorage),
+  });
 }
 
 export default function App() {
@@ -445,13 +449,23 @@ export default function App() {
   // Logout: clear dp-* storage (in signOutEverywhere) AND every in-memory
   // trace of this account, so the next sign-in on this device starts clean.
   const handleSignOut = async () => {
+    let result;
+    try {
+      result = await signOutEverywhere();
+    } catch (e: any) {
+      // Session deletion failed: stay signed in and say so plainly
+      // instead of showing the login screen over a live session.
+      toast('الخروج ما تمش، وجلستك لسه شغالة. جرّب تاني. ' + String(e?.code || e?.message || ''));
+      return;
+    }
     setItems([]); setOrders([]); setThreads([]); setDiscounts([]); setJoins([]);
     setOpenState('open'); setOpenStateKnown(false); openStateChangedAt.current = 0;
     setStaffRole(''); setDeliveryFee(null); setFromCache(false); setLastSyncAt(0);
     setPharmacyId(''); setPharmacyName('');
     setSyncError(''); setPrep(20); setTab('orders'); setShowNotifs(false);
-    await signOutEverywhere();
     setAuthError(''); setStaffRole(''); setRole('guest');
+    if (result.nativeFailed) setAuthError('خرجت من التطبيق، بس جلسة جوجل على الجهاز ما اتمسحتش. اقفل التطبيق وافتحه قبل ما حد تاني يدخل.');
+    else if (result.localClearFailed) setAuthError('خرجت، بس بيانات الجهاز المحلية ما اتمسحتش كلها.');
   };
 
   if (splash) return (
@@ -1175,6 +1189,9 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
   // devices instead of being a local visual trick.
   const openThread = async (t: Thread) => {
     setActive(t.id);
+    // Counter employees may view, but only owner/manager/pharmacist
+    // viewing marks the thread read for the whole pharmacy.
+    if (!can(staffRole, 'markChatRead')) return;
     if (!t.unread || isOffline()) return;
     try {
       await updateDoc(doc(db, 'commerceRxThreads', t.id), { pharmacistReadAt: Date.now() });
@@ -1627,8 +1644,9 @@ function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDelivery
 // on/off only). Identifiers -> commercePharmacyPaymentPrivate/{id}
 // (strict pharmacy members only in firestore.rules; never public,
 // never admin-alone, never courier/patient, never localStorage).
-// Save order: identifiers first, flags second, so a method never
-// appears enabled to patients before its account exists.
+// Save is one atomic write batch: identifiers and flags land together
+// or not at all, so a method never appears enabled to patients before
+// its account exists and a half-save never publishes partial settings.
 function PaymentSettings({ pharmacyId, toast }: { pharmacyId?: string; toast: (m: string) => void }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1677,21 +1695,23 @@ function PaymentSettings({ pharmacyId, toast }: { pharmacyId?: string; toast: (m
       return toast('معرّف إنستاباي مش صحيح — راجعه قبل الحفظ.');
     setSaving(true);
     try {
-      await setDoc(doc(db, 'commercePharmacyPaymentPrivate', pharmacyId), {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'commercePharmacyPaymentPrivate', pharmacyId), {
         pharmacyId,
         vodafoneCashNumber: vodafoneNorm,
         instapayId: instapayNorm,
         accountName: accountName.trim().slice(0, 80),
         updatedAt: Date.now(),
       }, { merge: true });
-      await setDoc(doc(db, 'commercePharmacies', pharmacyId),
+      batch.set(doc(db, 'commercePharmacies', pharmacyId),
         { paymentMethods: methods, updatedAt: Date.now() },
         { mergeFields: ['paymentMethods', 'updatedAt'] });
+      await batch.commit();
       setVodafone(vodafoneNorm);
       setInstapay(instapayNorm);
       toast('اتحفظت وسائل الدفع. العميل هيشوف المفعّل منها بس، وبيانات الحساب مش هتظهر غير لعميل عنده طلب مقبول عندك.');
     } catch (e: any) {
-      toast('تعذر حفظ وسائل الدفع، ومفيش حاجة اتنشرت للعميل. ' + String(e?.code || e?.message || ''));
+      toast('تعذر حفظ وسائل الدفع، والحفظ كله اتلغى ومفيش حاجة اتنشرت للعميل. ' + String(e?.code || e?.message || ''));
     } finally {
       setSaving(false);
     }

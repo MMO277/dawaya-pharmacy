@@ -10,3 +10,5 @@ android
 *.jks
 key.properties
 keystore-base64.txt
+.dev.vars
+.dev.vars.*
