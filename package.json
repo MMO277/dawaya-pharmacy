@@ -12,7 +12,7 @@
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.7.0",
-    "typescript": "~5.5.4",
+    "typescript": "~7.1.2",
     "vite": "^6.4.6"
   },
   "name": "dawaya-pharmacy",
