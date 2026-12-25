@@ -358,3 +358,5 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
   .login-features div{padding:10px 6px}
   .login .google-btn{width:100%;white-space:normal}
 }
+
+.admin-control-link{display:inline-flex;align-items:center;min-height:44px;padding:10px 16px;border-radius:12px;background:linear-gradient(135deg,#138866,#0097a7);color:#fff;font-weight:800;text-decoration:none}

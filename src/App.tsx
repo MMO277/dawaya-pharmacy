@@ -1978,8 +1978,9 @@ function LinkSettings({ pharmacyId, staffRole, linkMethod, setLinkMethod, toast 
 function Admin({ joins }: { joins: JoinReq[] }) {
   return (
     <section>
-      <h2>الإدارة العليا — لحساب صاحب المنصة بس</h2>
-      <p className="muted">القسم ده ما بيظهرش للصيدليات ولا الزوار. هنا طلبات الانضمام للمراجعة بس: طلبات وشات وروشتات ومخزون وبيانات دفع الصيدليات مش ظاهرة للإدارة، وده مقصود للخصوصية.</p>
+      <h2>الإدارة العليا — لحسابات إدارة المنصة بس</h2>
+      <p className="muted">القسم ده ما بيظهرش للصيدليات ولا الزوار. هنا عرض سريع لطلبات الانضمام للمراجعة بس، والمتابعة والتحكم والقرار والتفعيل بيتموا من إدارة دوايا الرئيسي. شات وروشتات ومخزون وبيانات دفع الصيدليات مش ظاهرة للإدارة، وده مقصود للخصوصية.</p>
+      <p><a className="admin-control-link" href="https://dawaya.online/admin?tab=pharmacy_followup" target="_blank" rel="noreferrer">فتح متابعة وتحكم الصيدليات في إدارة دوايا الرئيسي</a></p>
       <div className="kpis">
         <div><strong>{joins.filter((j) => j.state === 'pending').length}</strong><span>طلب انضمام مستني</span></div>
         <div><strong>{joins.filter((j) => j.state === 'approved').length}</strong><span>طلب انضمام اتقبل</span></div>
@@ -1992,11 +1993,7 @@ function Admin({ joins }: { joins: JoinReq[] }) {
           <article className="card" key={j.id}>
             <div className="row between"><strong>{j.pharmacy}</strong><span className="pill">{j.state === 'pending' ? 'قيد المراجعة' : j.state === 'approved' ? 'اتقبلت' : 'اترفضت'}</span></div>
             <p>{j.owner} · {j.phone} · {j.licence} · {j.area}</p>
-            {j.state === 'pending' && <div className="row wrap">
-              <button className="primary" disabled title="الموافقة والتفعيل من إدارة دوايا الرئيسي">موافقة وتفعيل — من إدارة دوايا الرئيسي</button>
-              <button className="danger-btn" disabled title="الرفض بسبب من إدارة دوايا الرئيسي">رفض بسبب — من إدارة دوايا الرئيسي</button>
-            </div>}
-            {j.state === 'pending' && <p className="muted">القرار والتفعيل بيتموا من إدارة دوايا الرئيسي عشان الصيدلية والدور يتنشئوا فعليًا — تغيير الحالة هنا لوحده مش تفعيل، فالأزرار مقفولة هنا.</p>}
+            {j.state === 'pending' && <p className="muted">القرار والتفعيل والمتابعة بيتموا من إدارة دوايا الرئيسي — افتح رابط المتابعة والتحكم اللي فوق.</p>}
           </article>
         ))}
       </div>
