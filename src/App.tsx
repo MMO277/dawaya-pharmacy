@@ -63,9 +63,16 @@ interface OrderLine {
   availability?: 'available' | 'unavailable' | 'alternative';
   alternative?: { medId: string; name: string; price?: number };
 }
+interface CustomLine {
+  customId: string; name: string; qty: number; note?: string;
+  unitPrice: number | null;
+  pricingStatus: 'pending_pharmacy' | 'priced' | 'rejected';
+  availability: 'pending' | 'available' | 'unavailable';
+}
 interface Order {
   id: string; customer: string; phone: string;
-  lines: OrderLine[]; status: OrderStatus; createdAt: string; createdAtMs: number;
+  lines: OrderLine[]; customLines?: CustomLine[];
+  status: OrderStatus; createdAt: string; createdAtMs: number;
   rx?: boolean; idCard?: boolean; verified?: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string; returnReason?: string; deducted?: boolean;
   rating?: number; discount?: string;
@@ -234,6 +241,13 @@ export default function App() {
     });
     const mapOrder = (d: any): Order => ({ id: d.id, customer: d.patientName || 'عميل دوايا', phone: d.savedPhone || '',
       lines: (d.items || []).map(mapLine),
+      customLines: (Array.isArray(d.customItems) ? d.customItems : []).map((c: any): CustomLine => ({
+        customId: String(c.customId || ''), name: String(c.name || ''), qty: Number(c.qty || 0),
+        note: c.note ? String(c.note) : undefined,
+        unitPrice: typeof c.unitPrice === 'number' ? c.unitPrice : null,
+        pricingStatus: ['priced', 'rejected'].includes(c.pricingStatus) ? c.pricingStatus : 'pending_pharmacy',
+        availability: ['available', 'unavailable'].includes(c.availability) ? c.availability : 'pending',
+      })),
       status: mapRemoteOrderStatus(String(d.status || 'pending')), createdAt: d.time || '',
       createdAtMs: Number(d.createdAt || d.updatedAt || 0), rating: d.rating?.stars,
       rejectionReason: d.rejectionReason || d.cancelReason || '', returnReason: d.returnReason || '', deducted: d.deducted === true,
@@ -940,6 +954,8 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
   const [busyOrderId, setBusyOrderId] = useState('');
   // Per-order, per-line decisions: available / unavailable / alternative.
   const [choices, setChoices] = useState<Record<string, Record<number, LineChoice>>>({});
+  const [customPrices, setCustomPrices] = useState<Record<string, Record<string, string>>>({});
+  const [customAvail, setCustomAvail] = useState<Record<string, Record<string, 'available' | 'unavailable'>>>({});
   const [reasonSheet, setReasonSheet] = useState<{ kind: ReasonKind; order: Order } | null>(null);
 
   const choiceFor = (o: Order, idx: number): LineChoice =>
@@ -974,7 +990,17 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
     const error = validateLineChoices(o.lines, picked);
     if (error) return toast(error);
     const { decisions } = buildDecisionPayload(o.lines, picked);
-    await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions, staffRole }));
+    const customDecisions = (o.customLines || []).map((line) => {
+      const availability = customAvail[o.id]?.[line.customId] || 'available';
+      return availability === 'unavailable'
+        ? { customId: line.customId, availability: 'unavailable' as const }
+        : { customId: line.customId, availability: 'available' as const, unitPrice: Number(customPrices[o.id]?.[line.customId]) };
+    });
+    const unpriced = customDecisions.findIndex(
+      (d) => d.availability === 'available' && !(Number(d.unitPrice) > 0));
+    if (unpriced >= 0)
+      return toast(`حط سعر البند الخاص «${o.customLines?.[unpriced]?.name || ''}» أو اعتذر عنه الأول.`);
+    await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions, customDecisions, staffRole }));
   };
 
   const progress = (o: Order, status: 'preparing' | 'delivery' | 'delivered') =>
@@ -1063,6 +1089,48 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                 );
               })}
             </ul>
+            {(o.customLines || []).length > 0 && (
+              <ul className="order-lines">
+                {(o.customLines || []).map((line) => {
+                  const avail = customAvail[o.id]?.[line.customId]
+                    || (line.availability === 'unavailable' ? 'unavailable' : 'available');
+                  const editable = canDecideLines(o.status) && can(staffRole, 'decideOrders')
+                    && line.pricingStatus === 'pending_pharmacy';
+                  return (
+                    <li key={line.customId}>
+                      <div className="row between wrap">
+                        <span>{line.name} × {line.qty} — طلب خاص{line.note ? ` (${line.note})` : ''}</span>
+                        <span>{line.pricingStatus === 'priced' && line.unitPrice != null
+                          ? egp(line.unitPrice * line.qty)
+                          : line.pricingStatus === 'rejected' ? 'اعتذرت عنه' : 'لسه من غير سعر'}</span>
+                      </div>
+                      {editable && (
+                        <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+                          <label>سعر الوحدة (ج.م)
+                            <input type="number" min="0" step="0.5" inputMode="decimal"
+                              disabled={busy || avail === 'unavailable'}
+                              value={customPrices[o.id]?.[line.customId] || ''}
+                              onChange={(e) => setCustomPrices((prev) => ({
+                                ...prev, [o.id]: { ...(prev[o.id] || {}), [line.customId]: e.target.value },
+                              }))}
+                              placeholder="حط السعر" style={{ marginInlineStart: 6, width: 110 }} />
+                          </label>
+                          <button type="button" disabled={busy}
+                            className={avail === 'unavailable' ? 'danger-btn' : ''}
+                            onClick={() => setCustomAvail((prev) => ({
+                              ...prev,
+                              [o.id]: { ...(prev[o.id] || {}), [line.customId]: avail === 'unavailable' ? 'available' : 'unavailable' },
+                            }))}>
+                            {avail === 'unavailable' ? 'رجّع البند' : 'اعتذر عن البند ده'}
+                          </button>
+                          <span className="muted">العميل هيوافق على الإجمالي النهائي قبل الدفع، والبند ده ما بيخصمش مخزون كتالوج.</span>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
             <p><strong>الإجمالي: {egp(o.total ?? total(o))}</strong>{o.discount && <> · كود {o.discount}</>}{o.rating && <> · تقييم العميل {o.rating} / 5</>}</p>
             {(() => {
               const pay = orderPaymentOf(o);
@@ -1090,7 +1158,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
             })()}
             {o.rx && <p className="pill warn">روشتة + بطاقة: {o.verified === 'approved' ? 'اتحقق والاسم مطابق' : o.verified === 'rejected' ? 'اترفض التحقق' : 'مستني تحقق صاحب الصيدلية من تطابق الاسم'}</p>}
             {o.status === 'awaiting_customer' &&
-              <p className="pill warn">مستني موافقة العميل على البديل — البديل مش هيتخصم من المخزون غير بعد موافقته على موقع دوايا.</p>}
+              <p className="pill warn">مستني موافقة العميل على الإجمالي النهائي{(o.customLines || []).length ? ' شامل البنود الخاصة اللي سعّرتها' : ' على البديل'} — مفيش دفع ولا خصم بديل غير بعد موافقته على موقع دوايا.</p>}
             {(o.status === 'rejected' || o.status === 'cancelled') && o.rejectionReason &&
               <p className="pill danger">سبب الرفض/الإلغاء: {o.rejectionReason}</p>}
             {(o.status === 'returned' || o.status === 'partial_return') &&

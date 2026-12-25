@@ -4,7 +4,7 @@ import {
   cancelOrderViaTrustedWorker,
   returnOrderViaTrustedWorker,
   paymentConfirmViaTrustedWorker,
-  type TrustedDecision,
+  type TrustedDecision, type TrustedCustomDecision,
 } from './trustedOrderAcceptClient';
 import { planOrderAction, OrderActionError, type PharmacyAction } from './orderTransaction';
 import { can, type Permission } from './permissions';
@@ -45,6 +45,8 @@ export interface RunnerOptions {
   reason?: string;
   /** Per-line decisions for accept; omitted = every line available. */
   decisions?: TrustedDecision[];
+  /** Pricing/reject decisions for special (non-catalogue) lines. */
+  customDecisions?: TrustedCustomDecision[];
 }
 
 async function requireIdToken(): Promise<string> {
@@ -122,7 +124,10 @@ export async function runOrderAction(
       throw new OrderActionError('invalid-transition', 'الطلب ده مش في حالة تسمح بالقبول دلوقتي، حدّث الصفحة وراجع حالته.');
     }
     const items: any[] = Array.isArray(order.items) ? order.items : [];
-    if (!items.length) throw new OrderActionError('empty-order', 'الطلب ده مفيهوش أصناف، ما ينفعش يتقبل.');
+    const customItems: any[] = Array.isArray(order.customItems) ? order.customItems : [];
+    if (!items.length && !customItems.length) throw new OrderActionError('empty-order', 'الطلب ده مفيهوش أصناف، ما ينفعش يتقبل.');
+    if (customItems.length && (opts.customDecisions?.length || 0) !== customItems.length)
+      throw new OrderActionError('custom-pricing-required', 'فيه بنود خاصة لسه من غير تسعير أو اعتذار، سعّر كل بند خاص الأول.');
     // Decisions come from the per-line UI; without them this is a plain
     // full acceptance, and a line already marked unavailable still blocks.
     let decisions = opts.decisions;
@@ -135,7 +140,9 @@ export async function runOrderAction(
       decisions = items.map((it) => ({ medId: String(it?.medId || ''), availability: 'available' as const }));
     }
     const idToken = await requireIdToken();
-    const result = await acceptOrderViaTrustedWorker({ orderId, idToken, decisions });
+    const result = await acceptOrderViaTrustedWorker({
+      orderId, idToken, decisions, customDecisions: opts.customDecisions,
+    });
     if (!result.ok || !result.status) {
       throw new OrderActionError(
         result.error || 'trusted-accept-failed',

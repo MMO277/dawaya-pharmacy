@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_TRUSTED_BASE_URL, acceptOrderViaTrustedWorker, cancelOrderViaTrustedWorker,
-  mapTrustedDecisions, returnOrderViaTrustedWorker, trustedAcceptEnabled, trustedBaseUrl,
+  mapTrustedCustomDecisions, mapTrustedDecisions, returnOrderViaTrustedWorker, trustedAcceptEnabled, trustedBaseUrl,
 } from '../src/trustedOrderAcceptClient.ts';
 
 test('no env flag => base defaults to https://dawaya.online (no direct fallback)', () => {
@@ -91,4 +91,25 @@ test('no ID token => not-ok and fetch never called', async () => {
   assert.equal((await acceptOrderViaTrustedWorker({ orderId: 'o1', idToken: '', decisions: [], baseUrl: 'https://s.example', fetchFn })).error, 'NO_ID_TOKEN');
   assert.equal((await cancelOrderViaTrustedWorker({ orderId: 'o1', idToken: '', reason: 'x', baseUrl: 'https://s.example', fetchFn })).error, 'NO_ID_TOKEN');
   assert.equal(calls, 0);
+});
+
+test('custom decisions: price only on available special lines, nothing smuggled', async () => {
+  assert.deepEqual(
+    mapTrustedCustomDecisions([
+      { customId: 'custom-1', availability: 'available', unitPrice: '40', qty: 9 } as any,
+      { customId: 'custom-2', availability: 'unavailable', unitPrice: 10 } as any,
+    ]),
+    [
+      { customId: 'custom-1', availability: 'available', unitPrice: 40 },
+      { customId: 'custom-2', availability: 'unavailable' },
+    ]);
+  let seen: any;
+  await acceptOrderViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', baseUrl: 'https://staging.example',
+    decisions: [{ medId: 'a', availability: 'available' }],
+    customDecisions: [{ customId: 'custom-1', availability: 'available', unitPrice: 40 }],
+    fetchFn: (async (url: any, opts: any) => { seen = { url, opts }; return fakeResp(true, 200, { ok: true, status: 'awaiting_customer', message: 'done' }); }) as any,
+  });
+  assert.deepEqual(JSON.parse(seen.opts.body).customDecisions,
+    [{ customId: 'custom-1', availability: 'available', unitPrice: 40 }]);
 });

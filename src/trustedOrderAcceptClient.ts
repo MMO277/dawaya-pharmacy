@@ -17,6 +17,16 @@ export interface TrustedOrderResult { ok: boolean; status?: string; already?: bo
 
 export type TrustedAvailability = 'available' | 'unavailable' | 'alternative';
 export interface TrustedDecision { medId: string; availability: TrustedAvailability; alternativeMedId?: string }
+/** Pharmacy pricing decision for one special (non-catalogue) line. */
+export interface TrustedCustomDecision { customId: string; availability: 'available' | 'unavailable'; unitPrice?: number }
+export function mapTrustedCustomDecisions(
+  decisions?: Array<{ customId?: unknown; availability?: string; unitPrice?: unknown }> | null,
+): TrustedCustomDecision[] {
+  if (!Array.isArray(decisions)) return [];
+  return decisions.map((d) => d?.availability === 'unavailable'
+    ? { customId: String(d.customId || ''), availability: 'unavailable' as const }
+    : { customId: String(d?.customId || ''), availability: 'available' as const, unitPrice: Number(d?.unitPrice) });
+}
 
 export const DEFAULT_TRUSTED_BASE_URL = 'https://dawaya.online';
 
@@ -111,15 +121,21 @@ export async function acceptOrderViaTrustedWorker(args: {
   orderId: string;
   idToken: string;
   decisions: TrustedDecision[];
+  customDecisions?: TrustedCustomDecision[];
   baseUrl?: string;
   fetchFn?: typeof fetch;
 }): Promise<TrustedOrderResult> {
   return postTrustedOrderAction({
-    ...args,
+    orderId: args.orderId, idToken: args.idToken,
+    baseUrl: args.baseUrl, fetchFn: args.fetchFn,
     action: 'accept',
     // mode:'partial' is explicit: per-line decisions govern availability.
     // (Server also infers partial from decisions alone for old builds.)
-    body: { mode: 'partial', decisions: mapTrustedDecisions(args.decisions) },
+    body: {
+      mode: 'partial', decisions: mapTrustedDecisions(args.decisions),
+      ...(args.customDecisions?.length
+        ? { customDecisions: mapTrustedCustomDecisions(args.customDecisions) } : {}),
+    },
   });
 }
 
