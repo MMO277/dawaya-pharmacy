@@ -11,6 +11,7 @@ import {
 } from './listenerBounds';
 import { runOrderAction, confirmPaymentReceipt } from './orderActions';
 import { readOrderPolicyFields, type OrderPolicyFields } from './orderPolicy.ts';
+import { readDeliverySync, type DeliverySyncFields } from './deliverySync.ts';
 import {
   PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, orderPaymentOf,
   normalizeEgyptianMobile, normalizeInstapayId, normalizePaymentMethods,
@@ -83,6 +84,11 @@ interface Order {
   // Data only for now: no screen renders it until a before/after design
   // is approved, so nothing visual changes with this field.
   policy?: OrderPolicyFields;
+  // Delivery sync (خرج/وصل/تم التسليم/تسليم جزئي + returned items +
+  // refund_due), read from the same server-stamped order document the
+  // customer and courier see. Labels/timeline text only — no new
+  // visual element ships without before/after approval.
+  delivery?: DeliverySyncFields;
 }
 interface Msg { from: 'customer' | 'pharmacy' | 'admin'; text: string; time: string; rx?: boolean }
 interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; rxImage: string; messages: Msg[] }
@@ -260,7 +266,7 @@ export default function App() {
       createdAtMs: Number(d.createdAt || d.updatedAt || 0), rating: d.rating?.stars,
       rejectionReason: d.rejectionReason || policy.cancelledBy.reason || '', returnReason: d.returnReason || '', deducted: d.deducted === true,
       payment: orderPaymentOf(d), total: typeof d.total === 'number' ? d.total : undefined,
-      policy,
+      policy, delivery: readDeliverySync(d),
       remoteStatus: String(d.status || '') }); };
     const onErr = (e: any) => {
       setFromCache(true);
@@ -1012,8 +1018,12 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
     await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions, customDecisions, staffRole }));
   };
 
-  const progress = (o: Order, status: 'preparing' | 'delivery' | 'delivered') =>
+  const progress = (o: Order, status: 'preparing' | 'delivery' | 'arrived' | 'delivered') =>
     run(o, () => runOrderAction(o.id, status, pharmacyId || '', { staffRole }));
+  // The «المندوب وصل» button is a new visual element: staging flag only
+  // until before/after screenshots are approved for production.
+  const arrivedButtonEnabled =
+    (import.meta as any).env?.VITE_DELIVERY_ARRIVED_BUTTON === '1';
 
   const confirmReason = async (reason: string) => {
     if (!reasonSheet) return;
@@ -1055,7 +1065,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
           return (
           <article className="card order" key={o.id}>
             <div className="row between"><strong>{o.id} · {o.customer}</strong>
-              <span className={`pill${o.status === 'awaiting_customer' ? ' warn' : o.status === 'returned' || o.status === 'partial_return' ? ' danger' : ''}`}>{statusLabel[o.status]}</span></div>
+              <span className={`pill${o.status === 'awaiting_customer' ? ' warn' : o.status === 'returned' || o.status === 'partial_return' ? ' danger' : ''}`}>{o.delivery?.label && (o.status === 'delivery' || o.status === 'delivered' || o.status === 'partial_return') ? o.delivery.label : statusLabel[o.status]}</span></div>
             <p className="muted">{o.createdAt}
               {(o.status === 'new' || o.status === 'seen') && <> · <b>مستني قرار الصيدلية</b></>}</p>
             <ul className="order-lines">
@@ -1171,7 +1181,10 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
             {(o.status === 'rejected' || o.status === 'cancelled') && o.rejectionReason &&
               <p className="pill danger">سبب الرفض/الإلغاء: {o.rejectionReason}</p>}
             {(o.status === 'returned' || o.status === 'partial_return') &&
-              <p className="pill danger">{statusLabel[o.status]}{o.returnReason ? ` — السبب: ${o.returnReason}` : ''}</p>}
+              <p className="pill danger">{o.delivery?.label || statusLabel[o.status]}{o.returnReason ? ` — السبب: ${o.returnReason}` : ''}
+                {!!o.delivery?.returnedItems.length && <> · المرتجع: {o.delivery.returnedItems.map((r) => `${r.name} × ${r.qty}`).join('، ')}</>}
+                {o.delivery?.refund?.due ? <> · استرداد مستحق للعميل: {egp(o.delivery.refund.amount)}</> : null}
+                {o.delivery?.cashDue != null ? <> · كاش مطلوب تحصيله: {egp(o.delivery.cashDue)}</> : null}</p>}
             <div className="row wrap">
               {canDecideLines(o.status) && can(staffRole, 'decideOrders') && <>
                 <button className="primary" disabled={busy} onClick={() => accept(o)}>
@@ -1184,6 +1197,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                   onClick={() => setReasonSheet({ kind: 'cancel', order: o })}>إلغاء الطلب بسبب</button>}
               {o.status === 'accepted' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
               {o.status === 'preparing' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
+              {arrivedButtonEnabled && o.status === 'delivery' && o.delivery?.stage === 'picked_up' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'arrived')}>المندوب وصل</button>}
               {o.status === 'delivery' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
               {canReturn(o.status) && can(staffRole, 'decideOrders') &&
                 <button className="danger-btn" disabled={busy}
@@ -1191,7 +1205,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
               <button onClick={goMessages}>الشات والروشتة</button>
               {o.status === 'delivered' && <button disabled title="إعادة الطلب من حساب العميل">إعادة طلب — من حساب العميل</button>}
             </div>
-            <ol className="timeline"><li>وصل الطلب</li><li>قبول/رفض/بديل</li><li>تجهيز</li><li>توصيل</li><li>تسليم وتقييم</li></ol>
+            <ol className="timeline"><li>وصل الطلب</li><li>قبول/رفض/بديل</li><li>تجهيز</li><li>{o.delivery?.stage === 'arrived' || o.delivery?.stage === 'delivered' ? 'المندوب وصل' : 'خرج مع المندوب'}</li><li>{o.delivery?.partial ? 'تسليم جزئي' : 'تم التسليم'}</li></ol>
           </article>
           );
         })}

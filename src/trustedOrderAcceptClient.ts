@@ -8,6 +8,14 @@
  *   POST {base}/api/pharmacy/orders/:id/failed-delivery
  *        { reasonCode, note, contactAttempts, feeResponsibility }
  *   POST {base}/api/pharmacy/orders/:id/assign-courier  { courierId }
+ *   POST {base}/api/orders/:id/delivery-progress  { stage }
+ *        stage: picked_up -> arrived -> delivered (server-stamped
+ *        deliveryStage/arrivedAt/timeline; same order-flow pattern as
+ *        payment-confirm). Delivery stage changes are endpoint-only:
+ *        no direct Firestore stage writes from this app.
+ *   POST {base}/api/orders/:id/courier-return
+ *        { reason, lines: [{ index, returnedQty }] }  (existing service;
+ *        partial/full door refusal, restock-once + cash/refund server-side)
  * Failed-delivery / courier assignment are trusted-endpoint only too:
  * they move stock back and create fee-liability / fake-order evidence,
  * so there is no direct-Firestore fallback. Until main Dawaya serves
@@ -24,6 +32,7 @@ import {
   buildFailedDeliveryPayload, validateCourierAssignment,
   validateFailedDeliveryInput, type FailedDeliveryInput,
 } from './orderPolicy.ts';
+import type { DeliveryStage, PartialReturnLineInput } from './deliverySync.ts';
 
 export interface TrustedOrderResult { ok: boolean; status?: string; already?: boolean; message: string; error?: string }
 
@@ -216,6 +225,120 @@ export async function assignCourierViaTrustedWorker(args: {
   });
 }
 
+type OrderFlowAction = 'payment-confirm' | 'delivery-progress' | 'courier-return';
+
+const ORDER_FLOW_FAIL_AR: Record<OrderFlowAction, string> = {
+  'payment-confirm': 'تأكيد الاستلام ما كملش، ومفيش حاجة اتغيرت.',
+  'delivery-progress': 'تسجيل مرحلة التوصيل ما كملش، ومفيش حاجة اتغيرت. لو الخدمة لسه مش مفعّلة على دوايا الأساسي، الحالة هتفضل زي ما هي لحد ما تتفعّل.',
+  'courier-return': 'تسجيل التسليم الجزئي ما كملش، ومفيش حاجة اتغيرت لا في المخزون ولا في الفلوس.',
+};
+const ORDER_FLOW_OK_AR: Record<OrderFlowAction, string> = {
+  'payment-confirm': 'تم تأكيد استلام المبلغ.',
+  'delivery-progress': 'اتسجلت مرحلة التوصيل.',
+  'courier-return': 'اتسجل التسليم الجزئي ورجع المرتجع للمخزون.',
+};
+
+/** POST {base}/api/orders/:id/<action> — the main order-flow pattern. */
+async function postOrderFlowAction(args: {
+  orderId: string;
+  idToken: string;
+  action: OrderFlowAction;
+  body: Record<string, unknown>;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult & Record<string, unknown>> {
+  const base = (args.baseUrl ?? trustedBaseUrl()).replace(/\/+$/, '');
+  if (!base) return { ok: false, error: 'NOT_CONFIGURED', message: 'خدمة الطلبات الموثوقة لسه مش مهيأة، ومفيش حاجة اتغيرت.' };
+  if (!args.idToken) return { ok: false, error: 'NO_ID_TOKEN', message: 'لازم تسجل دخولك الأول، ومفيش حاجة اتغيرت.' };
+  let resp: Response;
+  try {
+    resp = await (args.fetchFn ?? fetch)(
+      `${base}/api/orders/${encodeURIComponent(args.orderId)}/${args.action}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.idToken}` },
+        body: JSON.stringify(args.body),
+      },
+    );
+  } catch {
+    return { ok: false, error: 'NETWORK', message: 'مفيش اتصال بخدمة الطلبات، ومفيش حاجة اتغيرت. جرّب تاني.' };
+  }
+  const data = await resp.json().catch(() => ({}));
+  const ok = resp.ok && data?.ok === true;
+  return {
+    ...data,
+    ok,
+    status: typeof data?.status === 'string' ? data.status : undefined,
+    already: Boolean(data?.already),
+    error: ok ? undefined : String(data?.error || `HTTP_${resp.status}`),
+    message: String(data?.message || (ok ? ORDER_FLOW_OK_AR[args.action] : ORDER_FLOW_FAIL_AR[args.action])),
+  };
+}
+
+const DELIVERY_STAGES: readonly string[] = ['picked_up', 'arrived', 'delivered'];
+
+/**
+ * Advance the delivery stage via the trusted endpoint only:
+ * POST {base}/api/orders/:id/delivery-progress { stage }
+ * The server checks the assigned courier/pharmacy and the stage order
+ * (picked_up -> arrived -> delivered) and stamps deliveryStage,
+ * pickedUpAt/arrivedAt/deliveredAt and the timeline on the one order
+ * document every screen reads. Until main Dawaya serves the route the
+ * call fails closed (HTTP error, nothing changed) — there is no direct
+ * Firestore stage-write fallback.
+ */
+export async function deliveryProgressViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  stage: DeliveryStage;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult & { deliveryStage?: string }> {
+  if (!DELIVERY_STAGES.includes(args.stage)) {
+    return { ok: false, error: 'INVALID_STAGE', message: 'مرحلة التوصيل دي مش معروفة، ومفيش حاجة اتغيرت.' };
+  }
+  const r = await postOrderFlowAction({
+    orderId: args.orderId, idToken: args.idToken, action: 'delivery-progress',
+    body: { stage: args.stage }, baseUrl: args.baseUrl, fetchFn: args.fetchFn,
+  });
+  return {
+    ok: r.ok, status: r.status, already: r.already, error: r.error, message: r.message,
+    deliveryStage: typeof r.deliveryStage === 'string' ? r.deliveryStage : undefined,
+  };
+}
+
+/**
+ * Record a partial (or full) door refusal via the existing trusted
+ * courier-return service:
+ * POST {base}/api/orders/:id/courier-return { reason, lines }
+ * The server restocks the refused quantities exactly once, adjusts the
+ * cash due, and stamps payment.refund={state:'refund_due',amount} for
+ * prepaid transfers. Lines are stripped to {index, returnedQty} and
+ * validated before any network call.
+ */
+export async function courierReturnViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  reason: string;
+  lines: PartialReturnLineInput[];
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult> {
+  const lines = (Array.isArray(args.lines) ? args.lines : [])
+    .map((l) => ({ index: Number(l?.index), returnedQty: Number(l?.returnedQty) }))
+    .filter((l) => Number.isInteger(l.index) && l.index >= 0
+      && Number.isInteger(l.returnedQty) && l.returnedQty > 0);
+  if (!lines.length || lines.length !== (args.lines?.length || 0)) {
+    return { ok: false, error: 'INVALID_RETURN_LINES', message: 'اختار كمية مرتجع صحيحة أكبر من صفر الأول، ومفيش حاجة اتغيرت.' };
+  }
+  const r = await postOrderFlowAction({
+    orderId: args.orderId, idToken: args.idToken, action: 'courier-return',
+    body: { reason: String(args.reason || '').trim(), lines },
+    baseUrl: args.baseUrl, fetchFn: args.fetchFn,
+  });
+  return { ok: r.ok, status: r.status, already: r.already, error: r.error, message: r.message };
+}
+
 /**
  * Confirm receipt of a manual payment (cash / Vodafone Cash / InstaPay).
  * Server-only transition: POST {base}/api/orders/:id/payment-confirm {}
@@ -229,29 +352,12 @@ export async function paymentConfirmViaTrustedWorker(args: {
   baseUrl?: string;
   fetchFn?: typeof fetch;
 }): Promise<TrustedOrderResult & { paymentStatus?: string }> {
-  const base = (args.baseUrl ?? trustedBaseUrl()).replace(/\/+$/, '');
-  if (!args.idToken) return { ok: false, error: 'NO_ID_TOKEN', message: 'لازم تسجل دخولك الأول، ومفيش حاجة اتغيرت.' };
-  let resp: Response;
-  try {
-    resp = await (args.fetchFn ?? fetch)(
-      `${base}/api/orders/${encodeURIComponent(args.orderId)}/payment-confirm`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.idToken}` },
-        body: JSON.stringify({}),
-      },
-    );
-  } catch {
-    return { ok: false, error: 'NETWORK', message: 'مفيش اتصال بخدمة الدفع، ومفيش حاجة اتغيرت. جرّب تاني.' };
-  }
-  const data = await resp.json().catch(() => ({}));
-  const ok = resp.ok && data?.ok === true;
+  const r = await postOrderFlowAction({
+    orderId: args.orderId, idToken: args.idToken, action: 'payment-confirm',
+    body: {}, baseUrl: args.baseUrl, fetchFn: args.fetchFn,
+  });
   return {
-    ok,
-    status: typeof data?.status === 'string' ? data.status : undefined,
-    already: Boolean(data?.already),
-    error: ok ? undefined : String(data?.error || `HTTP_${resp.status}`),
-    message: String(data?.message || (ok ? 'تم تأكيد استلام المبلغ.' : 'تأكيد الاستلام ما كملش، ومفيش حاجة اتغيرت.')),
-    paymentStatus: typeof data?.paymentStatus === 'string' ? data.paymentStatus : undefined,
+    ok: r.ok, status: r.status, already: r.already, error: r.error, message: r.message,
+    paymentStatus: typeof r.paymentStatus === 'string' ? r.paymentStatus : undefined,
   };
 }
