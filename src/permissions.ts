@@ -22,7 +22,8 @@
  *                     (Rx-only / low-stock threshold), operating state.
  *                     No prices, discounts, payment or linking.
  *   pharmacy_employee counter work only: view orders/inventory/chat and
- *                     move an accepted order through preparation.
+ *                     move an accepted order through preparation. Viewing
+ *                     a thread never marks it read for the pharmacy.
  *                     No decisions, prices, discounts, payment, linking.
  *   owner/super_admin/admin (platform)
  *                     platform admin (join review list) only. Platform
@@ -40,6 +41,7 @@ export type Permission =
   | 'progressOrders'
   | 'confirmPaymentReceipt'
   | 'viewChat'
+  | 'markChatRead'
   | 'sendChat'
   | 'verifyRx'
   | 'viewInventory'
@@ -56,21 +58,21 @@ export type Permission =
 const MATRIX: Record<string, readonly Permission[]> = {
   pharmacy_owner: [
     'viewOrders', 'decideOrders', 'progressOrders', 'confirmPaymentReceipt',
-    'viewChat', 'sendChat', 'verifyRx',
+    'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings', 'manageLinking',
   ],
   pharmacy_manager: [
     'viewOrders', 'decideOrders', 'progressOrders', 'confirmPaymentReceipt',
-    'viewChat', 'sendChat',
+    'viewChat', 'markChatRead', 'sendChat',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings',
   ],
   pharmacist: [
     'viewOrders', 'decideOrders', 'progressOrders',
-    'viewChat', 'sendChat', 'verifyRx',
+    'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
     'viewInventory', 'editInventoryClinical',
     'manageOperating',
   ],

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  buildJoinApplication, buildPromoDoc, clearDpLocalStorage, isCspAllowedConnectUrl,
+  buildJoinApplication, buildPromoDoc, clearDpLocalStorage, isCspAllowedConnectUrl, performSignOut,
   mapJoinApplication, mapPromo, normalizePromoCode, validateJoinForm, validatePromo,
 } from '../src/pharmacyOps.ts';
 
@@ -216,4 +216,25 @@ test('App wiring: chat/inventory are Firestore, linking test and push are locked
   // Join approval locked, not a fake action.
   assert.ok(app.includes('موافقة وتفعيل — من إدارة دوايا الرئيسي'));
   assert.ok(!app.includes('toast(\'الموافقة والتفعيل'));
+});
+
+test('logout never fakes success when the web session survives', async () => {
+  const base = { isNative: false, nativeSignOut: async () => {}, clearLocal: () => {} };
+  await assert.rejects(
+    performSignOut({ ...base, webSignOut: async () => { throw new Error('network'); }, currentUser: () => null }),
+    /network/);
+  await assert.rejects(
+    performSignOut({ ...base, webSignOut: async () => {}, currentUser: () => ({ uid: 'u1' }) }),
+    /sign-out-session-remains/);
+  const ok = await performSignOut({ ...base, webSignOut: async () => {}, currentUser: () => null });
+  assert.deepEqual(ok, { nativeFailed: false, localClearFailed: false });
+  const nativeBad = await performSignOut({
+    isNative: true, nativeSignOut: async () => { throw new Error('native'); },
+    webSignOut: async () => {}, currentUser: () => null,
+    clearLocal: () => { throw new Error('storage'); },
+  });
+  assert.deepEqual(nativeBad, { nativeFailed: true, localClearFailed: true });
+  const app = read('src/App.tsx');
+  assert.ok(app.includes('الخروج ما تمش، وجلستك لسه شغالة'));
+  assert.ok(!app.includes('await signOut(auth).catch(() => {})'));
 });

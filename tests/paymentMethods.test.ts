@@ -53,6 +53,11 @@ test('identifiers are never persisted on the device by the settings UI', () => {
   assert.ok(start > 0 && end > start);
   assert.doesNotMatch(section, /localStorage|save\('dp-|load\('dp-/);
   assert.match(section, /commercePharmacyPaymentPrivate/);
-  // Private identifiers are written before the public flags.
-  assert.ok(section.indexOf('commercePharmacyPaymentPrivate') < section.indexOf("mergeFields: ['paymentMethods'"));
+  // Identifiers + flags land in ONE atomic batch, never two writes
+  // that could half-publish.
+  assert.match(section, /const batch = writeBatch\(db\);/);
+  assert.match(section, /batch\.set\(doc\(db, 'commercePharmacyPaymentPrivate'/);
+  assert.match(section, /batch\.set\(doc\(db, 'commercePharmacies'/);
+  assert.match(section, /await batch\.commit\(\);/);
+  assert.doesNotMatch(section, /await setDoc\(doc\(db, 'commercePharmacy/);
 });
