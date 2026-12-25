@@ -3,11 +3,17 @@ import {
   acceptOrderViaTrustedWorker,
   assignCourierViaTrustedWorker,
   cancelOrderViaTrustedWorker,
+  courierReturnViaTrustedWorker,
+  deliveryProgressViaTrustedWorker,
   failedDeliveryViaTrustedWorker,
   returnOrderViaTrustedWorker,
   paymentConfirmViaTrustedWorker,
   type TrustedDecision, type TrustedCustomDecision,
 } from './trustedOrderAcceptClient';
+import {
+  buildPartialReturnSelection, canAdvanceDelivery,
+  type DeliveryStage,
+} from './deliverySync.ts';
 import { planOrderAction, OrderActionError, type PharmacyAction } from './orderTransaction';
 import { can, type Permission } from './permissions';
 import {
@@ -28,14 +34,19 @@ import {
  *     no stock change (nothing was deducted). If the cloud order turns
  *     out to be deducted / awaiting_customer, reject is rerouted to the
  *     trusted cancel endpoint instead of restoring stock locally.
- * Progress actions (preparing / delivery / delivered) stay direct, as
- * Firestore rules allow; they never touch inventory (asserted below).
+ * Delivery stage actions (delivery=picked_up / arrived / delivered)
+ * go through the trusted delivery-progress endpoint only — no direct
+ * Firestore stage writes, so the customer, pharmacy and courier read
+ * the same server-stamped deliveryStage/timeline. Until main Dawaya
+ * serves that route they fail closed with nothing changed. Preparing
+ * stays direct, as Firestore rules allow; it never touches inventory
+ * (asserted below).
  *
  * Nothing is patched locally before the server/Firestore confirms:
  * callers update the UI from the Firestore listeners, and any failure
  * is thrown with an Arabic message.
  */
-export type RunnerAction = PharmacyAction | 'cancel' | 'return';
+export type RunnerAction = PharmacyAction | 'cancel' | 'return' | 'arrived';
 
 export interface RunnerResult {
   noop: boolean;
@@ -101,7 +112,15 @@ const ACTION_PERMISSION: Record<string, Permission> = {
   return: 'decideOrders',
   preparing: 'progressOrders',
   delivery: 'progressOrders',
+  arrived: 'progressOrders',
   delivered: 'progressOrders',
+};
+
+/** UI progress action -> trusted delivery-progress stage. */
+const DELIVERY_STAGE_OF: Partial<Record<RunnerAction, DeliveryStage>> = {
+  delivery: 'picked_up',
+  arrived: 'arrived',
+  delivered: 'delivered',
 };
 
 export async function runOrderAction(
@@ -218,8 +237,32 @@ export async function runOrderAction(
     return outcome;
   }
 
-  // Progress actions (preparing / delivery / delivered): direct, rules
-  // allow, and the planner must not produce inventory writes for them.
+  // Delivery stages (picked_up / arrived / delivered): trusted endpoint
+  // only. The cloud order is checked first (own pharmacy + stage order),
+  // then the server re-checks assignment and stamps the timeline.
+  const stage = DELIVERY_STAGE_OF[action];
+  if (stage) {
+    const order = await readCloudOrder(orderId);
+    assertOwnPharmacy(order, expectedPharmacyId);
+    if (!canAdvanceDelivery(order, stage)) {
+      throw new OrderActionError('invalid-transition',
+        'الطلب ده مش في مرحلة تسمح بالخطوة دي دلوقتي، حدّث الصفحة وراجع حالة التوصيل.');
+    }
+    const idToken = await requireIdToken();
+    const result = await deliveryProgressViaTrustedWorker({ orderId, idToken, stage });
+    if (!result.ok) throw new OrderActionError(result.error || 'trusted-delivery-progress-failed', result.message);
+    return {
+      noop: Boolean(result.already),
+      remoteStatus: result.status || String(order.status || ''),
+      message: result.message,
+    };
+  }
+
+  // Preparing: direct, rules allow, and the planner must not produce
+  // inventory writes for it.
+  if (action !== 'preparing') {
+    throw new OrderActionError('invalid-transition', 'الإجراء ده مش معروف، ومفيش حاجة اتغيرت.');
+  }
   try {
     return await runTransaction(db, async (tx) => {
       const orderRef = doc(db, 'commerceOrders', orderId);
@@ -355,6 +398,55 @@ export async function assignCourier(
   return {
     noop: Boolean(result.already),
     remoteStatus: result.status || status,
+    message: result.message,
+  };
+}
+
+/**
+ * Record a partial delivery (customer accepted part, refused part at
+ * the door) via the existing trusted courier-return service only.
+ * The refused quantities are validated against the cloud order lines
+ * before any network call; restock-once, the cash adjustment and the
+ * prepaid-transfer refund_due stamp are all server-side. Repeating the
+ * same confirmation is the server's already/noop — stock never returns
+ * twice from here because this app writes no stock at all.
+ */
+export async function recordPartialReturn(
+  orderId: string,
+  expectedPharmacyId: string,
+  staffRole: string,
+  input: { reason?: string; refused: Record<number, number> },
+): Promise<RunnerResult> {
+  if (!can(staffRole, 'decideOrders')) {
+    throw new OrderActionError('forbidden-role',
+      'تسجيل التسليم الجزئي للمالك/المدير/الصيدلي بس، ومفيش حاجة اتغيرت.');
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OrderActionError('offline',
+      'مفيش اتصال دلوقتي، فالتسليم الجزئي ما اتسجلش ومفيش حاجة اتغيرت. جرّب لما النت يرجع.');
+  }
+  const order = await readCloudOrder(orderId);
+  assertOwnPharmacy(order, expectedPharmacyId);
+  const status = String(order.status || '').trim();
+  if (!['picked_up', 'delivered', 'partial_return'].includes(status)) {
+    throw new OrderActionError('invalid-transition',
+      'التسليم الجزئي بيتسجل بس لما الطلب يكون خرج مع المندوب فعلًا، حدّث الصفحة وراجع حالة الطلب.');
+  }
+  const items: any[] = Array.isArray(order.items) ? order.items : [];
+  const built = buildPartialReturnSelection({
+    lines: items.map((it) => ({ qty: Number(it?.qty || 0), name: String(it?.medName || it?.medId || 'دواء') })),
+    refused: input?.refused || {},
+    reason: input?.reason,
+  });
+  if ('error' in built) throw new OrderActionError('invalid-partial-return', built.error);
+  const idToken = await requireIdToken();
+  const result = await courierReturnViaTrustedWorker({
+    orderId, idToken, reason: built.selection.reason, lines: built.selection.lines,
+  });
+  if (!result.ok) throw new OrderActionError(result.error || 'trusted-courier-return-failed', result.message);
+  return {
+    noop: Boolean(result.already),
+    remoteStatus: result.status || (built.selection.full ? 'returned' : 'partial_return'),
     message: result.message,
   };
 }
