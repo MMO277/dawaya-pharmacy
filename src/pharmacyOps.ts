@@ -296,6 +296,9 @@ export function planRxReply(input: {
   };
   return {
     messages: [...existing, message],
+    // updatedAt is the retention activity stamp: the server cleanup
+    // purges thread content 24h after the last activity, so every
+    // reply slides the deletion deadline.
     updatedAt: now,
     pharmacistLastReplyAt: now,
   };
