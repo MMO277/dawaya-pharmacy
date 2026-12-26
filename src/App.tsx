@@ -34,8 +34,8 @@ import { buildOperatingStatusPatch, resolveOperatingStatusSnapshot, type Operati
 import {
   buildJoinApplication, buildPromoDoc, clearDpLocalStorage, performSignOut,
   mapJoinApplication, mapPromo, matchSheetRows, mergeInventoryEntry,
-  normalizePromoCode, parseInventorySheet, planRxReply, rxUnreadCount,
-  validateChatText, validateDeliveryFee, validateJoinForm, validateLinkingUrl,
+  normalizePromoCode, parseInventorySheet, parseRxQuoteTotal, planRxQuote, planRxReply, rxUnreadCount,
+  validateChatText, validateDeliveryFee, validateJoinForm, validateLinkingUrl, validateRxQuote,
   validatePromo,
   PROMO_MAX_PCT, type DiscountView, type JoinReqView,
 } from './pharmacyOps';
@@ -96,7 +96,7 @@ interface Order {
   delivery?: DeliverySyncFields;
 }
 interface Msg { from: 'customer' | 'pharmacy' | 'admin'; text: string; time: string; rx?: boolean }
-interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; rxImage: string; messages: Msg[] }
+interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; quotedTotalEgp?: number; rxImage: string; messages: Msg[] }
 type Discount = DiscountView;
 type JoinReq = JoinReqView;
 
@@ -313,6 +313,7 @@ export default function App() {
           .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
           .map((d: any) => ({ id: d.id, customer: d.patientName || 'عميل دوايا', orderId: d.id,
             unread: rxUnreadCount(d), rx: true, status: String(d.status || ''),
+            quotedTotalEgp: typeof d.quotedTotalEgp === 'number' && d.quotedTotalEgp > 0 ? d.quotedTotalEgp : undefined,
             rxImage: typeof d.prescriptionImageUrl === 'string' && d.prescriptionImageUrl.startsWith('data:image/')
               ? d.prescriptionImageUrl : '',
             messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }))
@@ -1280,6 +1281,12 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
   );
 }
 
+const RX_STATUS_LABEL: Record<string, string> = {
+  waiting_pharmacist: 'بانتظار التسعيرة',
+  quoted: 'اتسعّرت — بانتظار موافقة العميل',
+  approved: 'العميل وافق على التسعيرة',
+};
+
 function Messages({ threads, pharmacyId, staffRole, toast }: {
   threads: Thread[]; pharmacyId?: string; staffRole: string; toast: (m: string) => void;
 }) {
@@ -1287,7 +1294,13 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
   const [text, setText] = useState('');
   const [filter, setFilter] = useState('all');
   const [sending, setSending] = useState(false);
+  const [quoting, setQuoting] = useState(false);
+  // Quote draft is bound to one thread id: switching conversations can
+  // never carry a total typed for one patient into another's thread.
+  const [quoteDraft, setQuoteDraft] = useState({ threadId: '', total: '', note: '' });
+  const [quoteError, setQuoteError] = useState('');
   const canSend = can(staffRole, 'sendChat');
+  const canQuote = can(staffRole, 'quoteRx');
   const thread = threads.find((t) => t.id === active) || threads[0];
   const shown = threads.filter((t) => filter === 'all' || (filter === 'unread' && t.unread) || (filter === 'rx' && t.rx));
 
@@ -1297,7 +1310,7 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
   // Success is claimed only after the transaction commits; the listener
   // brings the confirmed message back.
   const send = async (value = text) => {
-    if (sending || !thread) return;
+    if (sending || quoting || !thread) return;
     if (!canSend) { toast('إرسال الرسائل للمالك/المدير/الصيدلي بس.'); return; }
     if (isOffline()) { toast('مفيش اتصال، فالرسالة ما اتبعتتش.'); return; }
     const invalid = validateChatText(value);
@@ -1335,11 +1348,72 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
     }
   };
 
+  // Rx quote without an order: one transaction appends the quote
+  // message AND sets the official quotedTotalEgp + status 'quoted'
+  // (main Dawaya firestore.rules schema), so the patient sees the
+  // total in the thread and can approve it there. It creates no
+  // order and takes no payment. Success is claimed only after the
+  // transaction commits; a permission denial keeps the draft and
+  // says plainly that nothing was sent (fail closed).
+  const sendQuote = async () => {
+    if (quoting || sending || !thread) return;
+    if (!canQuote) { toast('تسعير الروشتة للمالك/المدير/الصيدلي بس، ودورك مشاهدة فقط.'); return; }
+    if (isOffline()) { setQuoteError('مفيش اتصال، فالتسعيرة ما اتبعتتش.'); return; }
+    const draft = quoteDraft.threadId === thread.id ? quoteDraft : { threadId: thread.id, total: '', note: '' };
+    const invalid = validateRxQuote(draft.total, draft.note);
+    if (invalid) { setQuoteError(invalid); return; }
+    const total = parseRxQuoteTotal(draft.total);
+    if (total === null) { setQuoteError('اكتب إجمالي التسعيرة بالجنيه أرقام بس.'); return; }
+    if (!window.confirm(`إرسال تسعيرة الروشتة للعميل بإجمالي ${egp(total)}؟ دي تسعيرة بس، مش طلب ولا دفع، والعميل يقدر يوافق عليها من المحادثة.`)) return;
+    setQuoteError('');
+    setQuoting(true);
+    try {
+      const now = Date.now();
+      const messageId = `m-${now}-${[...crypto.getRandomValues(new Uint8Array(3))]
+        .map((b) => b.toString(36).padStart(2, '0')).join('')}`;
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, 'commerceRxThreads', thread.id);
+        const snap = await tx.get(ref);
+        const plan = planRxQuote({
+          thread: snap.exists() ? { id: snap.id, ...snap.data() } : null,
+          expectedPharmacyId: pharmacyId || '',
+          totalEgp: total,
+          note: draft.note,
+          now,
+          messageId,
+        });
+        tx.update(ref, plan);
+      });
+      setQuoteDraft({ threadId: '', total: '', note: '' });
+      toast(`اتبعتت التسعيرة (${egp(total)}) للعميل، ومستنية موافقته في المحادثة.`);
+    } catch (e: any) {
+      const code = String(e?.message || e?.code || '');
+      const msg = code === 'rx-already-approved'
+        ? 'العميل وافق على التسعيرة خلاص، فمش هينفع تتغير من هنا — والتسعيرة الجديدة ما اتبعتتش.'
+        : code === 'rx-not-quotable'
+          ? 'حالة المحادثة دي ما تسمحش بالتسعير دلوقتي، ومفيش تسعيرة اتبعتت.'
+          : code === 'rx-other-pharmacy'
+            ? 'المحادثة دي مش بتاعة صيدليتك، والتسعيرة ما اتبعتتش.'
+            : code === 'rx-too-fast'
+              ? 'استنى ثواني بين كل رسالة، ده حد ضد السبام — والتسعيرة ما اتبعتتش.'
+              : code === 'rx-invalid-quote'
+                ? 'إجمالي التسعيرة أو الملاحظة مش صالحين، ومفيش تسعيرة اتبعتت.'
+                : code.includes('permission-denied')
+                  ? 'قواعد الأمان رفضت التسعيرة (صلاحيتك أو حالة المحادثة لا تسمح)، ومفيش تسعيرة اتبعتت.'
+                  : 'تعذر إرسال التسعيرة، وما اتبعتتش. ' + String(e?.code || e?.message || '');
+      setQuoteError(msg);
+      toast(msg);
+    } finally {
+      setQuoting(false);
+    }
+  };
+
   // Read stamp is real too: pharmacistReadAt on the thread document,
   // so unread survives reload and is shared across the pharmacy's
   // devices instead of being a local visual trick.
   const openThread = async (t: Thread) => {
     setActive(t.id);
+    setQuoteError('');
     // Counter employees may view, but only owner/manager/pharmacist
     // viewing marks the thread read for the whole pharmacy.
     if (!can(staffRole, 'markChatRead')) return;
@@ -1365,7 +1439,7 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
           {shown.map((t) => (
             <button key={t.id} className={`thread ${thread?.id === t.id ? 'active' : ''}`}
               onClick={() => void openThread(t)}>
-              <strong>{t.customer}</strong><small>{t.orderId} · روشتة</small>
+              <strong>{t.customer}</strong><small>{t.orderId} · روشتة · {RX_STATUS_LABEL[t.status] || 'محادثة روشتة'}{t.quotedTotalEgp ? ` · ${egp(t.quotedTotalEgp)}` : ''}</small>
               <span>{t.messages[t.messages.length - 1]?.text}</span>{!!t.unread && <em>{t.unread}</em>}
             </button>
           ))}
@@ -1373,6 +1447,8 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
         {thread && (
           <article className="card chat">
             <h3>{thread.customer} — {thread.orderId}</h3>
+            <p className="pill">{RX_STATUS_LABEL[thread.status] || 'محادثة روشتة'}
+              {thread.quotedTotalEgp ? ` · التسعيرة المرسلة: ${egp(thread.quotedTotalEgp)}` : ''}</p>
             <div className="rx-box">
               {thread.rxImage
                 ? <img className="rx-img" src={thread.rxImage} alt="صورة الروشتة اللي رفعها العميل" />
@@ -1386,16 +1462,44 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
             <div className="bubbles">
               {thread.messages.map((m, i) => <p key={i} className={`bubble ${m.from}`}><b>{m.from === 'pharmacy' ? 'الصيدلية' : 'العميل'}:</b> {m.text} <small>{m.time}</small></p>)}
             </div>
+            {canQuote && (thread.status === 'waiting_pharmacist' || thread.status === 'quoted') ? (
+              <div className="card" aria-label="تسعيرة الروشتة">
+                <strong>{thread.status === 'quoted' ? 'تحديث تسعيرة الروشتة' : 'تسعيرة الروشتة من غير طلب'}</strong>
+                <p className="muted">اكتب الإجمالي والعميل هيشوفه في المحادثة ويوافق عليه من عنده. دي تسعيرة بس، مش طلب ولا دفع.</p>
+                <div className="row wrap">
+                  <input inputMode="decimal" aria-label="إجمالي التسعيرة بالجنيه"
+                    disabled={quoting || sending} style={{ flex: '1 1 140px' }}
+                    value={quoteDraft.threadId === thread.id ? quoteDraft.total : ''}
+                    onChange={(e) => { setQuoteError(''); setQuoteDraft({ threadId: thread.id, total: e.target.value, note: quoteDraft.threadId === thread.id ? quoteDraft.note : '' }); }}
+                    placeholder="إجمالي التسعيرة (ج.م) — زي 250" />
+                  <input aria-label="ملاحظة التسعيرة (اختياري)" maxLength={500}
+                    disabled={quoting || sending} style={{ flex: '2 1 200px' }}
+                    value={quoteDraft.threadId === thread.id ? quoteDraft.note : ''}
+                    onChange={(e) => { setQuoteError(''); setQuoteDraft({ threadId: thread.id, total: quoteDraft.threadId === thread.id ? quoteDraft.total : '', note: e.target.value }); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void sendQuote(); }}
+                    placeholder="ملاحظة للعميل (اختياري) — زي: صنف بديل بنفس المادة" />
+                  <button className="primary" disabled={quoting || sending} onClick={() => void sendQuote()}>
+                    {quoting ? 'بيتبعت…' : thread.status === 'quoted' ? 'إرسال التسعيرة الجديدة' : 'إرسال التسعيرة للعميل'}</button>
+                </div>
+                {quoteError && <p className="pill danger" role="alert">{quoteError}</p>}
+              </div>
+            ) : thread.status === 'approved' ? (
+              <p className="pill">العميل وافق على التسعيرة{thread.quotedTotalEgp ? ` (${egp(thread.quotedTotalEgp)})` : ''}، فمش هتتغير من هنا.</p>
+            ) : !canQuote ? (
+              <p className="pill warn">تسعير الروشتة للمالك/المدير/الصيدلي بس، ودورك مشاهدة فقط.</p>
+            ) : (
+              <p className="pill warn">حالة المحادثة دي ما تسمحش بالتسعير دلوقتي.</p>
+            )}
             <div className="row wrap">
               {['طلبك بيتجهز دلوقتي.', 'البديل نفس المادة الفعالة، توافق؟', 'الدليفري طلع وفي الطريق.'].map((q) =>
-                <button key={q} disabled={!canSend || sending} onClick={() => void send(q)}>{q}</button>)}
+                <button key={q} disabled={!canSend || sending || quoting} onClick={() => void send(q)}>{q}</button>)}
             </div>
             <div className="row">
-              <input value={text} disabled={!canSend || sending} aria-label="ردك على العميل" maxLength={1000}
+              <input value={text} disabled={!canSend || sending || quoting} aria-label="ردك على العميل" maxLength={1000}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void send(); }}
                 placeholder={canSend ? 'اكتب ردك… (حد ضد السبام: رسالة كل 3 ثواني)' : 'الإرسال مش متاح لدورك الحالي'} />
-              <button className="primary" disabled={!canSend || sending} onClick={() => void send()}>
+              <button className="primary" disabled={!canSend || sending || quoting} onClick={() => void send()}>
                 {sending ? 'بيتبعت…' : 'إرسال'}</button>
             </div>
           </article>

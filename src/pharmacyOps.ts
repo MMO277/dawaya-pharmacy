@@ -304,6 +304,129 @@ export function planRxReply(input: {
   };
 }
 
+/* ---- Rx quote (تسعيرة الروشتة من غير طلب) ----
+ * Schema is owned by main Dawaya firestore.rules
+ * (commerceRxThreads/{rxId}): pharmacy_owner / pharmacy_manager /
+ * pharmacist may, while status is 'waiting_pharmacist' or 'quoted',
+ * write exactly {messages, status, quotedTotalEgp, items, updatedAt,
+ * pharmacistLastReplyAt, pharmacistReadAt, retentionExpiresAt}, with
+ * quotedTotalEgp a number 0..1,000,000 and status moving only within
+ * waiting_pharmacist <-> quoted. The patient then approves
+ * (quoted -> approved) from the patient app. Employee is view-only
+ * and may not write at all; platform owner/admin cannot read the
+ * thread. A quote is not an order and not a payment. */
+
+export const RX_QUOTE_MAX_EGP = 1000000; // firestore.rules cap
+export const RX_QUOTE_NOTE_MAX_CHARS = 500;
+export const RX_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Parse an EGP total typed on a phone: Latin or Arabic-Indic digits,
+ *  '.' or ',' or '٫' as the decimal mark, thousands separators allowed.
+ *  Returns null for anything else (signs, exponents, letters, empty). */
+export function parseRxQuoteTotal(raw: string): number | null {
+  let s = String(raw || '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٬/g, '')
+    .replace(/٫/g, '.')
+    .replace(/\s+/g, '');
+  if (!s) return null;
+  if (s.includes('.') && s.includes(',')) {
+    s = s.replace(/,/g, '');
+  } else if (s.includes(',')) {
+    // 1,250 = thousands; 12,5 = decimal comma.
+    s = /^\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+  }
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Arabic validation error for the quote form, '' when valid. */
+export function validateRxQuote(rawTotal: string, note: string): string {
+  const total = parseRxQuoteTotal(rawTotal);
+  if (total === null) return 'اكتب إجمالي التسعيرة بالجنيه أرقام بس، زي 250 أو 250.50.';
+  if (total <= 0) return 'إجمالي التسعيرة لازم يكون أكبر من صفر.';
+  if (total > RX_QUOTE_MAX_EGP) {
+    return `إجمالي التسعيرة أكبر من الحد المسموح (${RX_QUOTE_MAX_EGP.toLocaleString('ar-EG')} ج.م).`;
+  }
+  if (Math.round(total * 100) !== total * 100 && Math.abs(total * 100 - Math.round(total * 100)) > 1e-9) {
+    return 'إجمالي التسعيرة يقبل قرشين بس بعد العلامة العشرية.';
+  }
+  if (String(note || '').trim().length > RX_QUOTE_NOTE_MAX_CHARS) {
+    return `ملاحظة التسعيرة طويلة — أقصى حد ${RX_QUOTE_NOTE_MAX_CHARS} حرف.`;
+  }
+  return '';
+}
+
+export function rxQuoteMessageText(totalEgp: number, note: string): string {
+  const total = totalEgp.toLocaleString('ar-EG', { maximumFractionDigits: 2 });
+  const cleanNote = String(note || '').trim();
+  return `تسعيرة الروشتة: ${total} ج.م.`
+    + (cleanNote ? `\nملاحظة: ${cleanNote}` : '')
+    + '\nدي تسعيرة بس، مش طلب ولا دفع. لو موافق اضغط «موافق على التسعيرة» في المحادثة.';
+}
+
+/** Transaction plan for sending/revising a quote: appends exactly one
+ *  pharmacist message and sets the official quotedTotalEgp + status
+ *  'quoted' in the same commit, so the patient never sees a message
+ *  without the official total (or a total without the message).
+ *  Re-quoting is allowed only before approval: once the patient has
+ *  approved, rules forbid changing quotedTotalEgp, so this fails
+ *  closed instead of attempting a write that would be denied.
+ *  Throws Error with a stable code. */
+export function planRxQuote(input: {
+  thread: Record<string, any> | null;
+  expectedPharmacyId: string;
+  totalEgp: number;
+  note: string;
+  now: number;
+  messageId: string;
+}): {
+  messages: RxChatMessage[];
+  status: 'quoted';
+  quotedTotalEgp: number;
+  updatedAt: number;
+  pharmacistLastReplyAt: number;
+  retentionExpiresAt: number;
+} {
+  const { thread, now } = input;
+  if (!thread) throw new Error('rx-not-found');
+  const total = input.totalEgp;
+  if (!Number.isFinite(total) || total <= 0 || total > RX_QUOTE_MAX_EGP
+      || Math.abs(total * 100 - Math.round(total * 100)) > 1e-9) {
+    throw new Error('rx-invalid-quote');
+  }
+  if (String(input.note || '').trim().length > RX_QUOTE_NOTE_MAX_CHARS) {
+    throw new Error('rx-invalid-quote');
+  }
+  const status = String(thread.status || '');
+  if (status === 'approved') throw new Error('rx-already-approved');
+  if (status !== 'waiting_pharmacist' && status !== 'quoted') {
+    throw new Error('rx-not-quotable');
+  }
+  // Reuse the reply planner: pharmacy binding, append-only history,
+  // message cap and anti-spam interval all stay identical to chat.
+  const reply = planRxReply({
+    thread,
+    expectedPharmacyId: input.expectedPharmacyId,
+    text: rxQuoteMessageText(total, input.note),
+    now,
+    messageId: input.messageId,
+  });
+  return {
+    messages: reply.messages,
+    status: 'quoted',
+    quotedTotalEgp: Math.round(total * 100) / 100,
+    updatedAt: now,
+    pharmacistLastReplyAt: now,
+    // Content auto-deletes 24h after the last message. Rules only let
+    // this move forward (max ~25h out) alongside an appended message,
+    // so never shorten an existing later expiry.
+    retentionExpiresAt: Math.max(Number(thread.retentionExpiresAt || 0), now + RX_RETENTION_MS),
+  };
+}
+
 /** Unread = a patient message newer than the pharmacy's read stamp. */
 export function rxUnreadCount(thread: Record<string, any>): number {
   const readAt = Number(thread?.pharmacistReadAt || 0);
