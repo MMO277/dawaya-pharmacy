@@ -24,6 +24,9 @@ import {
   type AlternativeCandidate, type CatalogueEntry, type LineChoice, type ReasonKind, type UiOrderStatus,
 } from './orderDecisions';
 import { unitRulesMirrorPatch } from './unitRules.ts';
+import {
+  COL_PHARMACY_COST_PRIVATE, sanitizeCosts, splitInventoriesCost,
+} from './pharmacyCostPrivate';
 import { resolveStaffRole, ADMIN_ROLES, PHARMACY_ROLES } from './roleResolution';
 import { can, STAFF_ROLE_LABELS } from './permissions';
 import { buildOperatingStatusPatch, resolveOperatingStatusSnapshot, type OperatingStatus } from './pharmacyRegistry';
@@ -374,11 +377,34 @@ export default function App() {
       }
     };
     let unsubInv = () => {};
+    let legacyCostMigrationStarted = false;
     if (isPharmacy) unsubInv = onSnapshot(doc(db, 'commercePharmacyPrivate', pharmacyId), (snap) => {
       noteSnapshot('inventory', snap);
       privateUnitRules = snap.exists() ? (snap.data()?.unitRules ?? null) : null;
       maybeRepairUnitRulesMirror();
       const inv: any = snap.data()?.inventories || {};
+      // Legacy cost migration: only an owner/manager session may read
+      // or write the cost document, so only it moves legacy cost keys
+      // out of this member-readable document (one transaction, cost
+      // document values win). Staff sessions never request it.
+      if (!legacyCostMigrationStarted && can(staffRole, 'viewCostPrices')
+          && splitInventoriesCost(inv).hadLegacyCost) {
+        legacyCostMigrationStarted = true;
+        void runTransaction(db, async (tx: any) => {
+          const privateRef = doc(db, 'commercePharmacyPrivate', pharmacyId);
+          const costRef = doc(db, COL_PHARMACY_COST_PRIVATE, pharmacyId);
+          const [privateSnap, costSnap] = await Promise.all([tx.get(privateRef), tx.get(costRef)]);
+          if (!privateSnap.exists()) return;
+          const split = splitInventoriesCost(privateSnap.data()?.inventories || {});
+          if (!split.hadLegacyCost) return;
+          const existing = sanitizeCosts(costSnap.exists() ? costSnap.data()?.costs : null);
+          const now = Date.now();
+          tx.set(privateRef, { pharmacyId, inventories: split.inventories, updatedAt: now },
+            { mergeFields: ['pharmacyId', 'inventories', 'updatedAt'] });
+          tx.set(costRef, { pharmacyId, costs: { ...split.costs, ...existing }, updatedAt: now },
+            { mergeFields: ['pharmacyId', 'costs', 'updatedAt'] });
+        }).catch(() => { legacyCostMigrationStarted = false; });
+      }
       const list: Item[] = Object.entries(inv).map(([medId, v]: any) => ({ id: medId, name: v.medName || medId, ingredient: v.ingredient || '', price: Number(v.boxPrice || v.price || 0),
         qty: Number(v.warehouseBoxes ?? v.qty ?? 0), barcode: v.barcode || '', rxOnly: !!v.rxOnly, lowAt: Number(v.minShelfBoxes ?? 3) }));
       // Empty/missing inventory clears the list: stale items/prices from
@@ -1405,14 +1431,27 @@ function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded }: {
       await runTransaction(db, async (tx) => {
         const privateRef = doc(db, 'commercePharmacyPrivate', pharmacyId);
         const publicRef = doc(db, 'commercePharmacies', pharmacyId);
-        const [privateSnap, publicSnap] = await Promise.all([tx.get(privateRef), tx.get(publicRef)]);
+        // Sheet apply is owner/manager-only, so this transaction may
+        // also read/write the cost document: legacy cost keys are
+        // split out of the shared inventories in the same commit.
+        const costRef = doc(db, COL_PHARMACY_COST_PRIVATE, pharmacyId);
+        const [privateSnap, publicSnap, costSnap] = await Promise.all(
+          [tx.get(privateRef), tx.get(publicRef), tx.get(costRef)]);
         const inventories: Record<string, any> = { ...(privateSnap.data()?.inventories || {}) };
         const unitRules: Record<string, any> = { ...(publicSnap.data()?.unitRules || {}) };
         for (const row of matched) {
           inventories[row.medId!] = mergeInventoryEntry(inventories[row.medId!], row as any, now);
           unitRules[row.medId!] = { ...(unitRules[row.medId!] || {}), boxPrice: row.price };
         }
-        tx.set(privateRef, { pharmacyId, inventories, updatedAt: now }, { mergeFields: ['pharmacyId', 'inventories', 'updatedAt'] });
+        const split = splitInventoriesCost(inventories);
+        const existingCosts = sanitizeCosts(costSnap.exists() ? costSnap.data()?.costs : null);
+        const finalCosts: Record<string, any> = {};
+        for (const medId of Object.keys(split.inventories)) {
+          if (split.costs[medId]) finalCosts[medId] = split.costs[medId];
+          else if (existingCosts[medId]) finalCosts[medId] = existingCosts[medId];
+        }
+        tx.set(privateRef, { pharmacyId, inventories: split.inventories, updatedAt: now }, { mergeFields: ['pharmacyId', 'inventories', 'updatedAt'] });
+        tx.set(costRef, { pharmacyId, costs: finalCosts, updatedAt: now }, { mergeFields: ['pharmacyId', 'costs', 'updatedAt'] });
         if (publicSnap.exists()) {
           tx.set(publicRef, { unitRules, updatedAt: now }, { mergeFields: ['unitRules', 'updatedAt'] });
         }

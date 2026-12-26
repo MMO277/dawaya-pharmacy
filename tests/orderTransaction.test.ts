@@ -32,7 +32,7 @@ test('accept deducts base tablets from main-managed shelfUnits and preserves oth
   assert.deepEqual(Object.keys(r.inventoryEntries), ['med-a']); // med-b untouched
   assert.equal(r.inventoryEntries['med-a'].shelfUnits, 40);
   assert.equal(r.inventoryEntries['med-a'].warehouseBoxes, 7);
-  assert.equal(r.inventoryEntries['med-a'].costPrice, 42);
+  assert.equal(r.inventoryEntries['med-a'].costPrice, undefined); // cost split out of shared doc
   assert.equal(r.inventoryEntries['med-a'].expiryDate, '2027-01-01');
 });
 

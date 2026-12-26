@@ -53,6 +53,7 @@ export type Permission =
   | 'manageOperating'
   | 'manageDeliveryFee'
   | 'viewReports'
+  | 'viewCostPrices'
   | 'managePaymentSettings'
   | 'manageLinking'
   | 'platformAdmin';
@@ -63,14 +64,14 @@ const MATRIX: Record<string, readonly Permission[]> = {
     'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
-    'viewReports', 'managePaymentSettings', 'manageLinking',
+    'viewReports', 'managePaymentSettings', 'manageLinking', 'viewCostPrices',
   ],
   pharmacy_manager: [
     'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
     'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
-    'viewReports', 'managePaymentSettings',
+    'viewReports', 'managePaymentSettings', 'viewCostPrices',
   ],
   pharmacist: [
     'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',

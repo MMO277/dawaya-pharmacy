@@ -383,16 +383,21 @@ export function matchSheetRows(
 }
 
 /** Merge one matched sheet row into the stored inventory entry,
- *  preserving every field the sheet does not own (shelfUnits, cost,
- *  expiry, barcode, rxOnly, thresholds...). */
+ *  preserving every field the sheet does not own (shelfUnits,
+ *  expiry, barcode, rxOnly, thresholds...) EXCEPT purchase cost:
+ *  costPrice/cost/netUnitCostEgp live in commercePharmacyCostPrivate
+ *  (owner/manager only) and must never be written back into the
+ *  member-readable private document. The sheet-apply transaction
+ *  moves any legacy cost values into the cost document atomically. */
 export function mergeInventoryEntry(
   existing: Record<string, any> | undefined,
   row: SheetRow & { medId: string },
   now: number,
 ): Record<string, any> {
   const cur = existing && typeof existing === 'object' ? existing : {};
+  const { costPrice: _c1, cost: _c2, netUnitCostEgp: _c3, ...rest } = cur;
   return {
-    ...cur,
+    ...rest,
     medName: row.name,
     ingredient: row.ingredient || cur.ingredient || '',
     boxPrice: row.price,

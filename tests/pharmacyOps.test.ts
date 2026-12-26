@@ -166,7 +166,7 @@ test('inventory merge preserves fields the sheet does not own', () => {
     999,
   );
   assert.equal(merged.shelfUnits, 40);
-  assert.equal(merged.costPrice, 30);
+  assert.equal(merged.costPrice, undefined); // cost lives in commercePharmacyCostPrivate
   assert.equal(merged.barcode, '123');
   assert.equal(merged.rxOnly, true);
   assert.equal(merged.boxPrice, 55);
