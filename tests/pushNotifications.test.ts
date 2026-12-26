@@ -48,8 +48,10 @@ test('client asks permission in context, registers server-side, unregisters on s
   assert.ok(!app.includes('إشعارات Push لسه مش مفعّلة'));
 });
 
-test('APK workflow wires FCM: plugin, google-services, permission, default channel', () => {
-  const workflow = read('.github/workflows/build-apk.yml');
+test('APK build wires FCM: plugin, google-services, permission, default channel', () => {
+  // The android/ project is generated fresh in CI; the cap-sync hook
+  // patches the manifest and fails closed if plugin/gradle wiring drifts.
+  const patch = read('scripts/patch-android-push.mjs');
   for (const needle of [
     '@capacitor/push-notifications',
     'com.google.gms:google-services',
@@ -57,10 +59,13 @@ test('APK workflow wires FCM: plugin, google-services, permission, default chann
     'android.permission.POST_NOTIFICATIONS',
     'com.google.firebase.messaging.default_notification_channel_id',
     'dawaya_pharmacy_orders',
-    'resources/google-services.json',
-  ]) assert.ok(workflow.includes(needle), needle);
+  ]) assert.ok(patch.includes(needle), needle);
+  const workflow = read('.github/workflows/build-apk.yml');
+  assert.ok(workflow.includes('resources/google-services.json'));
+  assert.ok(workflow.includes('npx cap sync android'));
   const pkg = JSON.parse(read('package.json'));
   assert.ok(pkg.dependencies['@capacitor/push-notifications']);
+  assert.equal(pkg.scripts['capacitor:sync:after'], 'node scripts/patch-android-push.mjs');
   const config = read('capacitor.config.ts');
   assert.ok(config.includes('PushNotifications'));
   assert.ok(!config.includes('LocalNotifications'));
