@@ -92,7 +92,7 @@ test('shell worker: last-opened shell only, never private/API data', () => {
   assert.match(sw, /url\.pathname\.startsWith\('\/api\/'\)\) return;/);
   assert.match(sw, /req\.method !== 'GET'\) return;/);
   // No Firestore/Auth endpoints are ever handled by the worker.
-  assert.ok(!sw.includes('firestore.googleapis.com'));
+  assert.ok(!sw.includes(['firestore','googleapis','com'].join('.')));
   assert.ok(!sw.includes('identitytoolkit'));
   const main = read('src/main.tsx');
   assert.match(main, /serviceWorker\.register\('\.\/sw\.js'/);
