@@ -21,7 +21,8 @@
  *                     verification, inventory view + clinical flags
  *                     (Rx-only / low-stock threshold), operating state.
  *                     No prices, discounts, payment or linking.
- *   pharmacy_employee counter work only: view orders/inventory/chat and
+ *   pharmacy_employee counter work only: view orders/inventory/chat (never quote
+ *                     an Rx or send chat) and
  *                     move an accepted order through preparation. Viewing
  *                     a thread never marks it read for the pharmacy.
  *                     No decisions, prices, discounts, payment, linking.
@@ -45,6 +46,7 @@ export type Permission =
   | 'viewChat'
   | 'markChatRead'
   | 'sendChat'
+  | 'quoteRx'
   | 'verifyRx'
   | 'viewInventory'
   | 'editInventoryPrices'
@@ -61,21 +63,21 @@ export type Permission =
 const MATRIX: Record<string, readonly Permission[]> = {
   pharmacy_owner: [
     'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
-    'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
+    'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat', 'quoteRx', 'verifyRx',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings', 'manageLinking', 'viewCostPrices',
   ],
   pharmacy_manager: [
     'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
-    'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat',
+    'confirmPaymentReceipt', 'viewChat', 'markChatRead', 'sendChat', 'quoteRx',
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings', 'viewCostPrices',
   ],
   pharmacist: [
     'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',
-    'viewChat', 'markChatRead', 'sendChat', 'verifyRx',
+    'viewChat', 'markChatRead', 'sendChat', 'quoteRx', 'verifyRx',
     'viewInventory', 'editInventoryClinical',
     'manageOperating',
   ],
