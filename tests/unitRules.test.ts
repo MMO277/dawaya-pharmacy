@@ -109,7 +109,7 @@ test('accept converts custom box+strip+tablet from public-only rules (21+14+3=38
     { unitRules: { 'med-a': CUSTOM_RETAIL } },
   );
   assert.equal(r.inventoryEntries['med-a'].shelfUnits, 2);
-  assert.equal(r.inventoryEntries['med-a'].costPrice, 42);
+  assert.equal(r.inventoryEntries['med-a'].costPrice, undefined); // cost split out of shared doc
 });
 
 test('accept converts from the private mirror when the public map lacks the medicine', () => {

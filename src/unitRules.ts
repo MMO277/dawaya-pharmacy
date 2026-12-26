@@ -12,7 +12,9 @@
  *    not sensitive by itself, but the stock-deduction enforcement reads it
  *    from the PRIVATE document commercePharmacyPrivate/{pharmacyId}
  *    (firestore.rules atomicLinesOk, and the pharmacy app's planner), which
- *    also holds inventories/cost/ledger and must never become public.
+ *    also holds inventories/ledger and must never become public.
+ *    Purchase costs are split further into
+ *    commercePharmacyCostPrivate/{pharmacyId} (owner/manager only).
  *
  * So the private document carries a sanitized MIRROR of the conversion only
  * ({ stripsPerBox, tabsPerStrip } per medicine — no prices). Every writer

@@ -101,6 +101,14 @@ function isAppManagedEntry(entry: AnyDoc): boolean {
   return 'boxPrice' in entry || 'medName' in entry || 'barcode' in entry || 'rxOnly' in entry;
 }
 
+// Cost prices live in commercePharmacyCostPrivate (owner/manager
+// only); replacement entries for the shared private document must
+// never carry cost keys back in.
+const stripCostKeys = (entry: AnyDoc): AnyDoc => {
+  const { costPrice: _c1, cost: _c2, netUnitCostEgp: _c3, ...rest } = entry || {};
+  return rest;
+};
+
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /**
@@ -142,7 +150,7 @@ function planInventoryChange(
       }
       const nextBoxes = round3(boxes + (sign * line.neededTabs) / totalTabs);
       entries[line.medId] = {
-        ...existing,
+        ...stripCostKeys(existing),
         warehouseBoxes: nextBoxes,
         shelfUnits: nextBoxes,
         outOfStock: nextBoxes <= 0,
@@ -159,7 +167,7 @@ function planInventoryChange(
       }
       const nextShelf = shelfUnits + sign * line.neededTabs;
       entries[line.medId] = {
-        ...existing,
+        ...stripCostKeys(existing),
         shelfUnits: nextShelf,
         outOfStock: nextShelf <= 0 && warehouseBoxes <= 0,
         ...(sign < 0 ? { lastSoldAt: now } : {}),
