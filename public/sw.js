@@ -1,4 +1,4 @@
-/* دوايا صيدليات — offline shell worker (v1).
+/* دوايا صيدليات — offline shell worker (v2).
  *
  * Owner rule: online = latest live version + live data; offline = the
  * last version opened online, same login, live things wait for the net.
@@ -12,7 +12,7 @@
  */
 
 const CACHE_PREFIX = 'dawaya-pharmacy-shell-';
-const SHELL_CACHE = CACHE_PREFIX + 'v1';
+const SHELL_CACHE = CACHE_PREFIX + 'v2';
 const NAV_TIMEOUT_MS = 2500;
 
 function isCacheableShell(res) {
@@ -48,7 +48,13 @@ async function precacheShell() {
   if (!isCacheableShell(res)) return;
   const html = await res.clone().text();
   await cache.put('./', await storable(res));
-  const urls = new Set(['./manifest.webmanifest', './brand/dawaya-icon.svg']);
+  const urls = new Set([
+    './manifest.webmanifest',
+    './brand/dawaya-icon.svg',
+    './brand/dawaya-icon-192.png',
+    './brand/dawaya-icon-512.png',
+    './brand/dawaya-icon-maskable-512.png',
+  ]);
   const assetRe = /(?:src|href)="(\.?\/?assets\/[^"]+\.(?:js|css))"/g;
   let match;
   while ((match = assetRe.exec(html)) !== null) {
