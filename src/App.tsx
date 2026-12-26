@@ -37,6 +37,8 @@ import {
 } from './pharmacyOps';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
 import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, shouldFallbackToRedirect } from './authErrors';
+import { BARCODE_SCANNER_STAGING_ENABLED } from './barcodeScanner.ts';
+import { BarcodeScanner } from './BarcodeScanner.tsx';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -1366,6 +1368,7 @@ function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded }: {
   pricesUploaded: boolean;
 }) {
   const [query, setQuery] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [sheet, setSheet] = useState('');
   const [preview, setPreview] = useState<Array<{ name: string; ingredient: string; price: number; qty: number; medId?: string }> | null>(null);
   const [applying, setApplying] = useState(false);
@@ -1483,8 +1486,20 @@ function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded }: {
 
       <div className="row wrap">
         <input className="grow" type="search" aria-label="بحث في المخزون بالاسم أو المادة الفعالة أو الباركود" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="بحث بالاسم أو المادة الفعالة أو الباركود…" />
-        <button disabled title="مسح الباركود بالكاميرا لسه مش مربوط">مسح باركود (غير متاح بعد)</button>
+        {BARCODE_SCANNER_STAGING_ENABLED
+          ? <button onClick={() => setScannerOpen((open) => !open)}>مسح باركود بالكاميرا (تجريبي)</button>
+          : <button disabled title="مسح الباركود بالكاميرا لسه مش مربوط">مسح باركود (غير متاح بعد)</button>}
       </div>
+      {BARCODE_SCANNER_STAGING_ENABLED && scannerOpen && (
+        <BarcodeScanner
+          onClose={() => setScannerOpen(false)}
+          onDetected={(barcode) => {
+            setQuery(barcode);
+            setScannerOpen(false);
+            toast(`اتلقط الباركود ${barcode} وبيتبحث بيه في المخزون.`);
+          }}
+        />
+      )}
 
       {shown.length===0 && <div className="card empty-state"><h3>المخزون فاضي</h3><p className="muted">أصناف صيدليتك المربوطة بالكتالوج هتظهر هنا بأسعارك وكمياتك لما تتربط من إدارة دوايا.</p></div>}
       <div className="grid">

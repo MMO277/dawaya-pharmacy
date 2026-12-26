@@ -1,10 +1,23 @@
 # Dawaya Pharmacies — Pharmacy System Linking API
 
 Status: **not live**. Pharmacy-system sync (API/Webhook, bridge agent,
-periodic files) is fail-closed in the app until a server endpoint
-exists. What works today is the manual Excel/CSV sheet in the
-Inventory tab (matched rows only, applied to Firestore) and manual
-editing. Nothing in the app claims automatic sync.
+periodic files) is fail-closed in the app until a real pharmacy
+system is trialled. What works today is the manual Excel/CSV sheet
+in the Inventory tab (matched rows only, applied to Firestore) and
+manual editing. Nothing in the app claims automatic sync.
+
+Staging track 2026-12-26 (main Dawaya repo, staging-gated, DO NOT
+MERGE without approval): `POST /api/pharmacy/linking/test-connection`
+validates the stored config SSRF-safe (HTTPS/443 only, no
+credentials, DNS answers must all be public incl. metadata ranges)
+and runs the health contract against a **mock adapter** — it never
+fetches the pharmacy URL and never reports "linked"
+(`mock_contract_ok_not_linked`). `POST
+/api/pharmacy/linking/inventory-dry-run` authenticates the API key
+by hash and validates the inventory contract applying nothing.
+Live fetch/webhook/inventory-apply still need a real system, a
+pinned-egress or host allow-list decision, and HMAC webhook
+signing (never send the API key itself to the webhook).
 
 Per-pharmacy preparation: the pharmacy owner can store API base URL +
 webhook URL and generate an API key in the app (Account → ربط سيستم
