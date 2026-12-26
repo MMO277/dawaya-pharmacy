@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
+import SmartChoiceSelect from './SmartChoiceSelect';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, runTransaction, writeBatch, limit, orderBy, type User } from './firebase';
@@ -1738,9 +1739,9 @@ function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDelivery
         <article className="card">
           <h3>خصوصية الروشتات والمحادثات</h3>
           <label>حذف تلقائي بعد
-            <select disabled value="">
-              <option value="">غير مفعّل من السيرفر بعد</option>
-            </select></label>
+            <SmartChoiceSelect disabled value="" onChange={() => undefined}
+              modalTitle="حذف تلقائي بعد"
+              options={[{ value: '', label: 'غير مفعّل من السيرفر بعد' }]} /></label>
           <p className="muted">كل محادثة خاصة بين العميل وصيدليته بس، والإدارة ما تقدرش تقراها. الحذف التلقائي بعد مدة لسه محتاج شغل سيرفر، فمش معروض كإعداد شغال دلوقتي.</p>
         </article>
       </div>
