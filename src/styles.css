@@ -377,3 +377,23 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
 .dawaya-smart-select-option small{color:#a9c3d4;font-weight:600}
 .dawaya-smart-select-option.selected{border-color:#138866;background:rgba(19,136,102,.18)}
 @media(min-width:761px){.dawaya-smart-select-backdrop{align-items:center}}
+
+/* Payment-proof review (2026-12-26): calm, one colour (existing teal),
+   mobile-first, 44px targets inherited from the global button rule. */
+.payment-box{display:grid;gap:8px;justify-items:start;border:1px solid rgba(0,151,167,.35);background:rgba(0,151,167,.08);border-radius:14px;padding:12px;margin:10px 0;min-width:0}
+.payment-box .pill{margin:0;overflow-wrap:anywhere}
+.payment-box .muted{margin:0;overflow-wrap:anywhere}
+.payment-proof{display:grid;gap:10px;width:100%;min-width:0}
+.payment-proof-thumb{display:block;width:100%;padding:6px;border-radius:14px;background:#081426}
+.payment-proof-thumb img{display:block;width:100%;max-height:340px;object-fit:contain;border-radius:10px}
+.payment-proof-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.payment-proof-actions .primary{grid-column:1/-1}
+.payment-proof-actions button{min-height:44px;font-weight:700}
+.payment-proof-decision{display:grid;gap:8px}
+.payment-proof-decision label{margin:0}
+.payment-proof-decision textarea{resize:vertical}
+.payment-proof-zoom img{display:block;width:100%;max-height:72vh;object-fit:contain;border-radius:12px;background:#081426}
+@media(max-width:340px){
+  .payment-proof-actions{grid-template-columns:1fr}
+  .payment-proof-actions .primary{grid-column:auto}
+}
