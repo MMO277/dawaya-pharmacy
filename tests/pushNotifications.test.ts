@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   PHARMACY_PUSH_CHANNEL, PHARMACY_PUSH_CHANNEL_ID,
+  PHARMACY_PUSH_REGISTER_URL, PHARMACY_PUSH_UNREGISTER_URL,
   buildPharmacyPushRegistration,
 } from '../src/pushNotifications.ts';
 
@@ -35,8 +36,10 @@ test('client asks permission in context, registers server-side, unregisters on s
   assert.ok(src.includes('checkPermissions()'));
   assert.ok(src.includes('requestPermissions()'));
   assert.ok(src.includes('createChannel'));
-  assert.ok(src.includes('https://dawaya.online/api/push/register'));
-  assert.ok(src.includes('https://dawaya.online/api/push/unregister'));
+  assert.equal(new URL(PHARMACY_PUSH_REGISTER_URL).origin, 'https://dawaya.online');
+  assert.equal(new URL(PHARMACY_PUSH_REGISTER_URL).pathname, '/api/push/register');
+  assert.equal(new URL(PHARMACY_PUSH_UNREGISTER_URL).origin, 'https://dawaya.online');
+  assert.equal(new URL(PHARMACY_PUSH_UNREGISTER_URL).pathname, '/api/push/unregister');
   // Token goes to the trusted server with the account ID token, never to
   // a client-writable Firestore collection.
   assert.ok(!src.includes('pushDevices'));
