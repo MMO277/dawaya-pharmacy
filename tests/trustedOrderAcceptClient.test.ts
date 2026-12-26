@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_TRUSTED_BASE_URL, acceptOrderViaTrustedWorker, cancelOrderViaTrustedWorker,
   assignCourierViaTrustedWorker, failedDeliveryViaTrustedWorker,
-  mapTrustedCustomDecisions, mapTrustedDecisions, returnOrderViaTrustedWorker, trustedAcceptEnabled, trustedBaseUrl,
+  mapTrustedCustomDecisions, mapTrustedDecisions, paymentProofDecisionViaTrustedWorker,
+  returnOrderViaTrustedWorker, trustedAcceptEnabled, trustedBaseUrl,
 } from '../src/trustedOrderAcceptClient.ts';
 
 test('no env flag => base defaults to https://dawaya.online (no direct fallback)', () => {
@@ -159,5 +160,52 @@ test('assign courier posts {courierId}; empty id never reaches network', async (
   assert.equal((await assignCourierViaTrustedWorker({
     orderId: 'o1', idToken: 'tok', courierId: '', baseUrl: 'https://s.example', fetchFn: counting,
   })).ok, false);
+  assert.equal(calls, 0);
+});
+
+test('payment-proof decision posts strict {decision, reason}; invalid never reaches network', async () => {
+  const seen: any[] = [];
+  const fetchFn = (async (url: any, opts: any) => {
+    seen.push({ url, body: JSON.parse(opts.body), auth: opts.headers.Authorization });
+    return fakeResp(true, 200, { ok: true, paymentStatus: 'proof_needs_clearer', proofStatus: 'needs_clearer' });
+  }) as any;
+  const r = await paymentProofDecisionViaTrustedWorker({
+    orderId: 'o/1', idToken: 'tok', decision: 'needs_clearer',
+    reason: '  رقم المرجع مش باين  ', baseUrl: 'https://staging.example/', fetchFn,
+  });
+  assert.equal(seen[0].url, 'https://staging.example/api/orders/o%2F1/payment-proof-decision');
+  assert.deepEqual(seen[0].body, { decision: 'needs_clearer', reason: 'رقم المرجع مش باين' });
+  assert.equal(seen[0].auth, 'Bearer tok');
+  assert.deepEqual([r.ok, r.paymentStatus, r.proofStatus], [true, 'proof_needs_clearer', 'needs_clearer']);
+  assert.ok(r.message.includes('صورة أوضح'));
+
+  // Server message wins when present; HTTP/ok-flag failures stay not-ok.
+  const denied = await paymentProofDecisionViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', decision: 'reject', reason: 'المبلغ ناقص',
+    baseUrl: 'https://staging.example',
+    fetchFn: (async () => fakeResp(false, 403, { ok: false, error: 'FORBIDDEN', message: 'مش مسموح' })) as any,
+  });
+  assert.deepEqual([denied.ok, denied.error, denied.message], [false, 'FORBIDDEN', 'مش مسموح']);
+  const noOk = await paymentProofDecisionViaTrustedWorker({
+    orderId: 'o1', idToken: 'tok', decision: 'reject', reason: 'المبلغ ناقص',
+    baseUrl: 'https://staging.example',
+    fetchFn: (async () => fakeResp(true, 200, { paymentStatus: 'proof_rejected' })) as any,
+  });
+  assert.equal(noOk.ok, false);
+
+  let calls = 0;
+  const counting = (async () => { calls++; return fakeResp(true, 200, { ok: true }); }) as any;
+  for (const bad of [
+    { decision: 'reject', reason: '   ' },
+    { decision: 'needs_clearer', reason: '' },
+    { decision: 'confirm', reason: 'ok' },
+    { decision: 'reject', reason: 'x'.repeat(301) },
+  ] as any[]) {
+    const res = await paymentProofDecisionViaTrustedWorker({
+      orderId: 'o1', idToken: 'tok', baseUrl: 'https://staging.example', fetchFn: counting, ...bad,
+    });
+    assert.equal(res.ok, false, JSON.stringify(bad).slice(0, 60));
+    assert.equal(res.error, 'INVALID_PROOF_DECISION');
+  }
   assert.equal(calls, 0);
 });

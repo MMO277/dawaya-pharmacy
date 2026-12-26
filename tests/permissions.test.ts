@@ -111,3 +111,61 @@ test('failed-delivery evidence is decide-level; courier assignment is dispatch-l
     assert.equal(can(r, 'assignCourier'), false, r);
   }
 });
+
+test('payment-proof review is owner/manager only; App fetches/renders it behind that gate', () => {
+  for (const r of ['pharmacy_owner', 'pharmacy_manager']) {
+    assert.equal(can(r, 'confirmPaymentReceipt'), true, r);
+  }
+  for (const r of ['pharmacist', 'pharmacy_employee', 'owner', 'super_admin', 'admin',
+    'chain_owner', 'regional_manager', '']) {
+    assert.equal(can(r, 'confirmPaymentReceipt'), false, r);
+  }
+  const app = read('src/App.tsx');
+  // Fetch: by order id only, gated on the permission + reviewable state
+  // before any Firestore read; no list query over proofs anywhere.
+  const loadStart = app.indexOf('const loadProof = async');
+  assert.ok(loadStart > 0);
+  const load = app.slice(loadStart, app.indexOf('const choiceFor', loadStart));
+  assert.ok(load.includes("if (!can(staffRole, 'confirmPaymentReceipt')) return;"));
+  assert.ok(load.includes('isPaymentProofReviewable(orderPaymentOf(o))'));
+  assert.ok(load.includes("getDoc(doc(db, 'commerceOrderPaymentProofs', o.id))"));
+  assert.ok(load.indexOf('confirmPaymentReceipt') < load.indexOf('commerceOrderPaymentProofs'));
+  assert.equal((app.match(/commerceOrderPaymentProofs/g) || []).length, 1);
+  // Render: the image only renders from the gated proof state, and the
+  // review controls require a reason before either decision sends.
+  assert.ok(app.includes('const proof = reviewable && canReviewProof ? proofs[o.id] : undefined;'));
+  assert.ok(app.includes("reviewable && !canReviewProof"));
+  assert.ok(app.includes('تأكيد استلام التحويل'));
+  assert.ok(app.includes('رفض الإثبات'));
+  assert.ok(app.includes('طلب صورة أوضح'));
+  assert.ok(app.includes('disabled={busy || readOnly || !decision.reason.trim()}'));
+  // Cleared on identity/tenant/role switch and after a decision.
+  assert.ok(app.includes('}, [pharmacyId, staffRole]);'));
+  assert.ok(app.includes('if (ok) clearProof(o.id);'));
+  // The screenshot is never persisted on the device.
+  const proofSection = app.slice(app.indexOf('Payment-proof screenshots under review'),
+    app.indexOf('function Messages'));
+  assert.doesNotMatch(proofSection, /localStorage\.|sessionStorage\.|saveOfflineSnapshot\(|indexedDB\./);
+});
+
+test('transfer dispatch is disabled in UI and blocked in the action runner', () => {
+  const app = read('src/App.tsx');
+  assert.ok(app.includes('const dispatchBlocked = isTransferDispatchBlocked(pay);'));
+  assert.ok(app.includes('disabled={busy || readOnly || dispatchBlocked}'));
+  assert.ok(app.includes('مش هيطلع للتوصيل قبل تأكيد استلام التحويل من صورة الإثبات'));
+  const actions = read('src/orderActions.ts');
+  assert.ok(actions.includes("stage === 'picked_up' && isTransferDispatchBlocked(orderPaymentOf(order))"));
+  assert.ok(actions.includes("'transfer-not-confirmed'"));
+  // Decision runner: same permission gate, reason validation, reviewable
+  // re-check against the cloud order, trusted endpoint only.
+  const decideStart = actions.indexOf('export async function decidePaymentProof');
+  assert.ok(decideStart > 0);
+  const decide = actions.slice(decideStart, actions.indexOf('Report a failed delivery', decideStart));
+  assert.ok(decide.includes("can(staffRole, 'confirmPaymentReceipt')"));
+  assert.ok(decide.includes('validatePaymentProofDecision(decision, reason)'));
+  assert.ok(decide.includes('isPaymentProofReviewable(orderPaymentOf(order))'));
+  assert.ok(decide.includes('paymentProofDecisionViaTrustedWorker'));
+  assert.doesNotMatch(decide, /setDoc|updateDoc|runTransaction/);
+  // Transfer confirmation without a submitted proof fails closed here too.
+  assert.ok(actions.includes("'proof-not-submitted'"));
+});

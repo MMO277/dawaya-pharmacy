@@ -10,13 +10,15 @@ import {
   RX_ACTIVE_LISTENER_LIMIT, RX_RECENT_LISTENER_LIMIT,
   isMissingIndexError, listenerWindowCutoff, unionListenerDocs,
 } from './listenerBounds';
-import { runOrderAction, confirmPaymentReceipt } from './orderActions';
+import { runOrderAction, confirmPaymentReceipt, decidePaymentProof } from './orderActions';
 import { readOrderPolicyFields, type OrderPolicyFields } from './orderPolicy.ts';
 import { readDeliverySync, type DeliverySyncFields } from './deliverySync.ts';
 import {
   PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, orderPaymentOf,
   normalizeEgyptianMobile, normalizeInstapayId, normalizePaymentMethods,
-  type OrderPayment, type PaymentMethod,
+  isPaymentProofReviewable, isTransferDispatchBlocked, isTransferMethod,
+  normalizePaymentProof, PAYMENT_PROOF_REASON_MAX,
+  type OrderPayment, type PaymentMethod, type PaymentProof, type PaymentProofDecision,
 } from './paymentMethods';
 import {
   ORDER_STATUS_LABEL, REASON_PRESETS, buildDecisionPayload, canDecideLines, canReject, canReturn,
@@ -131,6 +133,9 @@ const statusLabel: Record<OrderStatus, string> = ORDER_STATUS_LABEL;
 // instead of saved locally with a success message.
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 const egp = (n: number) => `${n.toLocaleString('ar-EG')} ج.م`;
+const stampAr = (ms?: number) => (ms && Number.isFinite(ms)
+  ? new Date(ms).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })
+  : '');
 
 // Sign out of BOTH layers: web Firebase session and native Google/Firebase
 // session. Signing out of web only left a stale native session, so the next
@@ -1125,6 +1130,89 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
   const [customPrices, setCustomPrices] = useState<Record<string, Record<string, string>>>({});
   const [customAvail, setCustomAvail] = useState<Record<string, Record<string, 'available' | 'unavailable'>>>({});
   const [reasonSheet, setReasonSheet] = useState<{ kind: ReasonKind; order: Order } | null>(null);
+  /*
+   * Payment-proof screenshots under review, by order id. Component
+   * state only: never localStorage, never the offline snapshot.
+   * Fetched lazily by explicit owner/manager tap (the card has no
+   * expand state, so the reveal button is the expand), only for a
+   * transfer order in transfer_reported, and cleared on decision,
+   * logout / pharmacy / role switch (effect below + unmount on tab
+   * switch) and when the order leaves transfer_reported.
+   */
+  const [proofs, setProofs] = useState<Record<string, PaymentProof>>({});
+  const [proofLoading, setProofLoading] = useState<Record<string, boolean>>({});
+  const [proofError, setProofError] = useState<Record<string, string>>({});
+  const [proofDecision, setProofDecision] = useState<
+    Record<string, { kind: PaymentProofDecision; reason: string } | undefined>>({});
+  const [proofZoom, setProofZoom] = useState<{ orderId: string; imageDataUrl: string } | null>(null);
+
+  const clearProof = (orderId: string) => {
+    setProofs((prev) => { const next = { ...prev }; delete next[orderId]; return next; });
+    setProofError((prev) => { const next = { ...prev }; delete next[orderId]; return next; });
+    setProofDecision((prev) => ({ ...prev, [orderId]: undefined }));
+    setProofZoom((prev) => (prev?.orderId === orderId ? null : prev));
+  };
+  // Identity/tenant/role changed (incl. logout clearing both): no
+  // screenshot from the previous pharmacy or a downgraded role survives.
+  useEffect(() => {
+    setProofs({}); setProofLoading({}); setProofError({});
+    setProofDecision({}); setProofZoom(null);
+  }, [pharmacyId, staffRole]);
+  // An order that left transfer_reported (confirmed / rejected /
+  // needs-clearer / closed / gone) drops its screenshot from memory.
+  useEffect(() => {
+    setProofs((prev) => {
+      const ids = Object.keys(prev);
+      if (!ids.length) return prev;
+      const next: Record<string, PaymentProof> = {};
+      for (const id of ids) {
+        const o = orders.find((x) => x.id === id);
+        if (o && isPaymentProofReviewable(orderPaymentOf(o))) next[id] = prev[id];
+      }
+      return Object.keys(next).length === ids.length ? prev : next;
+    });
+    setProofZoom((prev) => {
+      if (!prev) return prev;
+      const o = orders.find((x) => x.id === prev.orderId);
+      return o && isPaymentProofReviewable(orderPaymentOf(o)) ? prev : null;
+    });
+  }, [orders]);
+
+  const loadProof = async (o: Order) => {
+    // Owner/manager of the assigned pharmacy only — pharmacist,
+    // employee and platform admin never fetch or render the image;
+    // they see the payment status text only. Rules enforce the same.
+    if (!can(staffRole, 'confirmPaymentReceipt')) return;
+    if (!isPaymentProofReviewable(orderPaymentOf(o))) return;
+    if (isOffline() || readOnly) {
+      setProofError((prev) => ({ ...prev, [o.id]: 'مفيش اتصال دلوقتي، فصورة الإثبات ما اتحمّلتش. جرّب لما النت يرجع.' }));
+      return;
+    }
+    setProofLoading((prev) => ({ ...prev, [o.id]: true }));
+    setProofError((prev) => { const next = { ...prev }; delete next[o.id]; return next; });
+    try {
+      const snap = await getDoc(doc(db, 'commerceOrderPaymentProofs', o.id));
+      const proof = snap.exists()
+        ? normalizePaymentProof({ orderId: snap.id, ...snap.data() }, o.id)
+        : null;
+      if (!proof || proof.status !== 'submitted'
+        || (pharmacyId && proof.pharmacyId !== pharmacyId)) {
+        setProofError((prev) => ({
+          ...prev,
+          [o.id]: 'صورة إثبات التحويل مش متاحة للمراجعة دلوقتي — ممكن تكون اتراجعت أو العميل لسه بيرفعها. حدّث الصفحة وجرّب تاني.',
+        }));
+        return;
+      }
+      setProofs((prev) => ({ ...prev, [o.id]: proof }));
+    } catch {
+      setProofError((prev) => ({
+        ...prev,
+        [o.id]: 'تعذر تحميل صورة إثبات التحويل، ومفيش حاجة اتغيرت. جرّب تاني.',
+      }));
+    } finally {
+      setProofLoading((prev) => ({ ...prev, [o.id]: false }));
+    }
+  };
 
   const choiceFor = (o: Order, idx: number): LineChoice =>
     choices[o.id]?.[idx] || {
@@ -1171,8 +1259,30 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
     await run(o, () => runOrderAction(o.id, 'accepted', pharmacyId || '', { decisions, customDecisions, staffRole }));
   };
 
-  const progress = (o: Order, status: 'preparing' | 'delivery' | 'arrived' | 'delivered') =>
-    run(o, () => runOrderAction(o.id, status, pharmacyId || '', { staffRole }));
+  const progress = (o: Order, status: 'preparing' | 'delivery' | 'arrived' | 'delivered') => {
+    // Transfer orders dispatch only after receipt confirmation from
+    // the proof screenshot; cash is unaffected. The button is also
+    // disabled with the reason shown, and orderActions + the server
+    // re-check — this guard covers a stale tap.
+    if (status === 'delivery' && isTransferDispatchBlocked(orderPaymentOf(o))) {
+      return toast('الطلب ده دفع تحويل، ومش هيطلع للتوصيل قبل تأكيد استلام المبلغ من صورة الإثبات (المالك/المدير).');
+    }
+    return run(o, () => runOrderAction(o.id, status, pharmacyId || '', { staffRole }));
+  };
+
+  const confirmProof = async (o: Order) => {
+    if (!window.confirm(
+      `راجعت صورة الإثبات واتأكدت من وصول تحويل ${egp(o.total ?? total(o))} لحساب الصيدلية؟ التأكيد هيظهر للعميل والطلب يقدر يطلع للتوصيل.`)) return;
+    const ok = await run(o, () => confirmPaymentReceipt(o.id, pharmacyId || '', staffRole));
+    if (ok) clearProof(o.id);
+  };
+
+  const submitProofDecision = async (o: Order) => {
+    const d = proofDecision[o.id];
+    if (!d || !d.reason.trim()) return;
+    const ok = await run(o, () => decidePaymentProof(o.id, pharmacyId || '', staffRole, d.kind, d.reason));
+    if (ok) clearProof(o.id);
+  };
   // The «المندوب وصل» button is a new visual element: staging flag only
   // until before/after screenshots are approved for production.
   const arrivedButtonEnabled =
@@ -1215,6 +1325,8 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
           const busy = busyOrderId === o.id;
           const picked = orderChoices(o);
           const partial = isPartialDecision(picked);
+          const pay = orderPaymentOf(o);
+          const dispatchBlocked = isTransferDispatchBlocked(pay);
           return (
           <article className="card order" key={o.id}>
             <div className="row between"><strong>{o.id} · {o.customer}</strong>
@@ -1305,27 +1417,118 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
             )}
             <p><strong>الإجمالي: {egp(o.total ?? total(o))}</strong>{o.discount && <> · كود {o.discount}</>}{o.rating && <> · تقييم العميل {o.rating} / 5</>}</p>
             {(() => {
-              const pay = orderPaymentOf(o);
               const accepted = ['ready', 'partial_ready', 'picked_up', 'delivered'].includes(o.remoteStatus || '');
+              const canReviewProof = can(staffRole, 'confirmPaymentReceipt');
+              const reviewable = isPaymentProofReviewable(pay);
+              const proof = reviewable && canReviewProof ? proofs[o.id] : undefined;
+              const decision = proofDecision[o.id];
               return (
-                <p className={`pill${pay.status === 'transfer_reported' ? ' warn' : ''}`}>
-                  الدفع: {PAYMENT_METHOD_LABELS[pay.method]} — {PAYMENT_STATUS_LABELS[pay.status]}
-                  {pay.referenceLast ? ` (مرجع ينتهي بـ ${pay.referenceLast})` : ''}
-                  {pay.amountConfirmed != null ? ` — ${egp(pay.amountConfirmed)}` : ''}
-                  {accepted && pay.status !== 'receipt_confirmed' && can(staffRole, 'confirmPaymentReceipt') && (
+                <div className="payment-box">
+                  <p className={`pill${pay.status === 'transfer_reported' ? ' warn' : pay.status === 'proof_rejected' || pay.status === 'proof_needs_clearer' ? ' danger' : ''}`}>
+                    الدفع: {PAYMENT_METHOD_LABELS[pay.method]} — {PAYMENT_STATUS_LABELS[pay.status]}
+                    {pay.referenceLast ? ` (مرجع ينتهي بـ ${pay.referenceLast})` : ''}
+                    {pay.amountConfirmed != null ? ` — ${egp(pay.amountConfirmed)}` : ''}
+                  </p>
+                  {isTransferMethod(pay.method) && pay.status === 'awaiting_transfer' && (
+                    <p className="muted">مستنيين العميل يحوّل ويرفع صورة إثبات التحويل مع «حوّلت». الطلب مش هيطلع للتوصيل قبل مراجعة الصورة وتأكيد الاستلام.</p>
+                  )}
+                  {(pay.status === 'proof_rejected' || pay.status === 'proof_needs_clearer') && (
+                    <p className="muted">
+                      {pay.proofDecisionReason ? `السبب اللي وصل للعميل: ${pay.proofDecisionReason} — ` : ''}
+                      مستنيين العميل يرفع صورة جديدة، والطلب مش هيطلع للتوصيل قبل تأكيد الاستلام.
+                    </p>
+                  )}
+                  {pay.status === 'receipt_confirmed' && isTransferMethod(pay.method) && (
+                    <p className="muted">اتأكد استلام التحويل{pay.confirmedAt ? ` ${stampAr(pay.confirmedAt)}` : ''}، والطلب يقدر يطلع للتوصيل.</p>
+                  )}
+                  {reviewable && !canReviewProof && (
+                    <p className="muted">صورة إثبات التحويل وصلت، ومراجعتها وتأكيد الاستلام للمالك/المدير بس.</p>
+                  )}
+                  {reviewable && canReviewProof && !proof && (
+                    <>
+                      <button type="button" className="primary" disabled={busy || readOnly || proofLoading[o.id]}
+                        onClick={() => void loadProof(o)}>
+                        {proofLoading[o.id] ? 'بنحمّل الصورة…' : 'عرض صورة إثبات التحويل ومراجعتها'}
+                      </button>
+                      {proofError[o.id] && <p className="pill danger">{proofError[o.id]}</p>}
+                    </>
+                  )}
+                  {proof && (
+                    <div className="payment-proof">
+                      <button type="button" className="payment-proof-thumb" disabled={busy}
+                        aria-label="تكبير صورة إثبات التحويل"
+                        onClick={() => setProofZoom({ orderId: o.id, imageDataUrl: proof.imageDataUrl })}>
+                        <img src={proof.imageDataUrl} alt="صورة إثبات تحويل العميل" />
+                      </button>
+                      <p className="muted">
+                        المبلغ المطلوب: <b>{egp(proof.amountDue)}</b> · {PAYMENT_METHOD_LABELS[proof.method]}
+                        {proof.submittedAt ? ` · اترفعت ${stampAr(proof.submittedAt)}` : ''}
+                        {proof.referenceLast ? ` · مرجع ينتهي بـ ${proof.referenceLast}` : ''}
+                        <br />دوس على الصورة للتكبير. راجع المبلغ والحساب قبل التأكيد — الصورة خاصة وبتتمسح بعد التسوية بـ٢٤ ساعة.
+                      </p>
+                      <div className="payment-proof-actions">
+                        <button type="button" className="primary" disabled={busy || readOnly}
+                          onClick={() => void confirmProof(o)}>
+                          {busy ? 'بيتسجل…' : 'تأكيد استلام التحويل'}
+                        </button>
+                        <button type="button" className="danger-btn" disabled={busy || readOnly}
+                          aria-expanded={decision?.kind === 'reject'}
+                          onClick={() => setProofDecision((prev) => ({
+                            ...prev, [o.id]: { kind: 'reject', reason: prev[o.id]?.reason || '' },
+                          }))}>
+                          رفض الإثبات
+                        </button>
+                        <button type="button" disabled={busy || readOnly}
+                          aria-expanded={decision?.kind === 'needs_clearer'}
+                          onClick={() => setProofDecision((prev) => ({
+                            ...prev, [o.id]: { kind: 'needs_clearer', reason: prev[o.id]?.reason || '' },
+                          }))}>
+                          طلب صورة أوضح
+                        </button>
+                      </div>
+                      {decision && (
+                        <div className="payment-proof-decision">
+                          <label>
+                            {decision.kind === 'reject'
+                              ? 'سبب رفض الإثبات (هيوصل للعميل)'
+                              : 'إيه اللي مش واضح في الصورة؟ (هيوصل للعميل)'}
+                            <textarea rows={2} maxLength={PAYMENT_PROOF_REASON_MAX}
+                              value={decision.reason} disabled={busy || readOnly}
+                              onChange={(e) => setProofDecision((prev) => ({
+                                ...prev, [o.id]: { kind: decision.kind, reason: e.target.value },
+                              }))}
+                              placeholder={decision.kind === 'reject'
+                                ? 'مثال: المبلغ اللي في الصورة أقل من إجمالي الطلب…'
+                                : 'مثال: رقم المرجع مش باين، صوّر الشاشة كلها…'} />
+                          </label>
+                          {!decision.reason.trim() && <p className="muted">السبب مطلوب قبل الإرسال، عشان العميل يعرف يرفع إيه.</p>}
+                          <div className="row wrap">
+                            <button type="button" className={decision.kind === 'reject' ? 'danger-btn grow' : 'primary grow'}
+                              disabled={busy || readOnly || !decision.reason.trim()}
+                              onClick={() => void submitProofDecision(o)}>
+                              {busy ? 'بيتبعت…' : decision.kind === 'reject' ? 'تأكيد رفض الإثبات' : 'إرسال طلب صورة أوضح'}
+                            </button>
+                            <button type="button" disabled={busy}
+                              onClick={() => setProofDecision((prev) => ({ ...prev, [o.id]: undefined }))}>
+                              رجوع
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {pay.method === 'cash' && accepted && pay.status !== 'receipt_confirmed' && canReviewProof && (
                     <button
-                      type="button" disabled={busy || readOnly} style={{ marginInlineStart: 10 }}
+                      type="button" disabled={busy || readOnly}
                       onClick={() => {
-                        if (!window.confirm(pay.method === 'cash'
-                          ? `تأكيد استلام ${egp(o.total ?? total(o))} كاش من العميل؟`
-                          : `اتأكدت من وصول تحويل ${egp(o.total ?? total(o))} لحساب الصيدلية؟ التأكيد هيظهر للعميل.`)) return;
+                        if (!window.confirm(`تأكيد استلام ${egp(o.total ?? total(o))} كاش من العميل؟`)) return;
                         void run(o, () => confirmPaymentReceipt(o.id, pharmacyId || '', staffRole));
                       }}
                     >
-                      {busy ? 'بيتسجل…' : pay.method === 'cash' ? 'تأكيد استلام الكاش' : 'تأكيد استلام التحويل'}
+                      {busy ? 'بيتسجل…' : 'تأكيد استلام الكاش'}
                     </button>
                   )}
-                </p>
+                </div>
               );
             })()}
             {o.rx && <p className="pill warn">روشتة + بطاقة: {o.verified === 'approved' ? 'اتحقق والاسم مطابق' : o.verified === 'rejected' ? 'اترفض التحقق' : 'مستني تحقق صاحب الصيدلية من تطابق الاسم'}</p>}
@@ -1349,7 +1552,11 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                 <button className="danger-btn" disabled={busy || readOnly}
                   onClick={() => setReasonSheet({ kind: 'cancel', order: o })}>إلغاء الطلب بسبب</button>}
               {o.status === 'accepted' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
-              {o.status === 'preparing' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
+              {o.status === 'preparing' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly || dispatchBlocked}
+                title={dispatchBlocked ? 'مش هيطلع للتوصيل قبل تأكيد استلام التحويل من صورة الإثبات' : undefined}
+                onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
+              {o.status === 'preparing' && dispatchBlocked &&
+                <span className="pill warn">مش هيطلع للتوصيل قبل تأكيد استلام التحويل من صورة الإثبات (المالك/المدير)</span>}
               {arrivedButtonEnabled && o.status === 'delivery' && o.delivery?.stage === 'picked_up' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'arrived')}>المندوب وصل</button>}
               {o.status === 'delivery' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
               {canReturn(o.status) && can(staffRole, 'decideOrders') &&
@@ -1368,6 +1575,17 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
           busy={busyOrderId === reasonSheet.order.id}
           onClose={() => setReasonSheet(null)}
           onConfirm={(reason) => void confirmReason(reason)} />
+      )}
+      {proofZoom && (
+        <div className="sheet-backdrop" role="presentation" onClick={() => setProofZoom(null)}>
+          <section className="sheet payment-proof-zoom" role="dialog" aria-modal="true"
+            aria-label="صورة إثبات التحويل مكبرة" onClick={(e) => e.stopPropagation()}>
+            <div className="row between"><h3>صورة إثبات التحويل</h3>
+              <button className="ghost" onClick={() => setProofZoom(null)}>إغلاق</button></div>
+            <img src={proofZoom.imageDataUrl} alt="صورة إثبات تحويل العميل مكبرة" />
+            <p className="muted">الصورة دي خاصة بالطلب ده، وبتتمسح بعد التسوية بـ٢٤ ساعة.</p>
+          </section>
+        </div>
       )}
     </section>
   );

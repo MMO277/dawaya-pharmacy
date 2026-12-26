@@ -8,8 +8,13 @@ import {
   failedDeliveryViaTrustedWorker,
   returnOrderViaTrustedWorker,
   paymentConfirmViaTrustedWorker,
+  paymentProofDecisionViaTrustedWorker,
   type TrustedDecision, type TrustedCustomDecision,
 } from './trustedOrderAcceptClient';
+import {
+  isPaymentProofReviewable, isTransferDispatchBlocked, isTransferMethod,
+  orderPaymentOf, validatePaymentProofDecision, type PaymentProofDecision,
+} from './paymentMethods.ts';
 import {
   buildPartialReturnSelection, canAdvanceDelivery,
   type DeliveryStage,
@@ -244,6 +249,14 @@ export async function runOrderAction(
   if (stage) {
     const order = await readCloudOrder(orderId);
     assertOwnPharmacy(order, expectedPharmacyId);
+    // A transfer order never dispatches before receipt is confirmed
+    // from the patient's proof screenshot (server + rules enforce the
+    // same; cash is unaffected). Checked here too so a stale/enabled
+    // button cannot even attempt the call.
+    if (stage === 'picked_up' && isTransferDispatchBlocked(orderPaymentOf(order))) {
+      throw new OrderActionError('transfer-not-confirmed',
+        'الطلب ده دفع تحويل، ومش هيطلع للتوصيل قبل ما المالك/المدير يراجع صورة إثبات التحويل ويأكد استلام المبلغ. مفيش حاجة اتغيرت.');
+    }
     if (!canAdvanceDelivery(order, stage)) {
       throw new OrderActionError('invalid-transition',
         'الطلب ده مش في مرحلة تسمح بالخطوة دي دلوقتي، حدّث الصفحة وراجع حالة التوصيل.');
@@ -314,9 +327,65 @@ export async function confirmPaymentReceipt(
   }
   const order = await readCloudOrder(orderId);
   assertOwnPharmacy(order, expectedPharmacyId);
+  const payment = orderPaymentOf(order);
+  // Transfer receipt is confirmed from the patient's proof screenshot
+  // only: no submitted proof under review, no confirmation (the server
+  // requires the proof doc too). Cash confirmation is unchanged.
+  if (isTransferMethod(payment.method) && payment.status !== 'receipt_confirmed'
+    && !isPaymentProofReviewable(payment)) {
+    throw new OrderActionError('proof-not-submitted',
+      payment.status === 'awaiting_transfer'
+        ? 'العميل لسه ما رفعش صورة إثبات التحويل، فمفيش استلام يتأكد دلوقتي. مفيش حاجة اتغيرت.'
+        : 'إثبات التحويل مش مستني مراجعة دلوقتي — مستنيين العميل يرفع صورة جديدة الأول. مفيش حاجة اتغيرت.');
+  }
   const idToken = await requireIdToken();
   const result = await paymentConfirmViaTrustedWorker({ orderId, idToken });
   if (!result.ok) throw new OrderActionError(result.error || 'trusted-payment-confirm-failed', result.message);
+  return {
+    noop: Boolean(result.already),
+    remoteStatus: result.status || String(order.status || ''),
+    message: result.message,
+  };
+}
+
+/**
+ * Reject the patient's transfer proof screenshot, or ask for a clearer
+ * one, via the trusted endpoint only. Owner/manager of the assigned
+ * pharmacy (confirmPaymentReceipt) — pharmacist/employee/platform
+ * admin are refused here before any read or network call, and the
+ * server re-checks. The reason is mandatory: it reaches the patient,
+ * who can then re-upload. The server deletes the image at once and
+ * stamps proof_rejected / proof_needs_clearer; dispatch stays blocked
+ * until a new proof is confirmed.
+ */
+export async function decidePaymentProof(
+  orderId: string,
+  expectedPharmacyId: string,
+  staffRole: string,
+  decision: PaymentProofDecision,
+  reason: string,
+): Promise<RunnerResult> {
+  if (!can(staffRole, 'confirmPaymentReceipt')) {
+    throw new OrderActionError('forbidden-role',
+      'مراجعة صورة إثبات التحويل للمالك/المدير بس، ومفيش حاجة اتغيرت.');
+  }
+  const invalid = validatePaymentProofDecision(decision, reason);
+  if (invalid) throw new OrderActionError('invalid-proof-decision', invalid);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new OrderActionError('offline',
+      'مفيش اتصال دلوقتي، فقرار إثبات التحويل ما اتسجلش. جرّب لما النت يرجع.');
+  }
+  const order = await readCloudOrder(orderId);
+  assertOwnPharmacy(order, expectedPharmacyId);
+  if (!isPaymentProofReviewable(orderPaymentOf(order))) {
+    throw new OrderActionError('proof-not-reviewable',
+      'مفيش صورة إثبات تحويل مستنية مراجعة على الطلب ده دلوقتي، حدّث الصفحة وراجع حالة الدفع. مفيش حاجة اتغيرت.');
+  }
+  const idToken = await requireIdToken();
+  const result = await paymentProofDecisionViaTrustedWorker({
+    orderId, idToken, decision, reason: String(reason).trim(),
+  });
+  if (!result.ok) throw new OrderActionError(result.error || 'trusted-payment-proof-decision-failed', result.message);
   return {
     noop: Boolean(result.already),
     remoteStatus: result.status || String(order.status || ''),

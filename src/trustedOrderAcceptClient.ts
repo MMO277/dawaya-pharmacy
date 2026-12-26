@@ -13,6 +13,10 @@
  *        deliveryStage/arrivedAt/timeline; same order-flow pattern as
  *        payment-confirm). Delivery stage changes are endpoint-only:
  *        no direct Firestore stage writes from this app.
+ *   POST {base}/api/orders/:id/payment-confirm  {}
+ *        (transfer: server requires a submitted proof screenshot)
+ *   POST {base}/api/orders/:id/payment-proof-decision
+ *        { decision: 'reject' | 'needs_clearer', reason }
  *   POST {base}/api/orders/:id/courier-return
  *        { reason, lines: [{ index, returnedQty }] }  (existing service;
  *        partial/full door refusal, restock-once + cash/refund server-side)
@@ -33,6 +37,9 @@ import {
   validateFailedDeliveryInput, type FailedDeliveryInput,
 } from './orderPolicy.ts';
 import type { DeliveryStage, PartialReturnLineInput } from './deliverySync.ts';
+import {
+  validatePaymentProofDecision, type PaymentProofDecision,
+} from './paymentMethods.ts';
 
 export interface TrustedOrderResult { ok: boolean; status?: string; already?: boolean; message: string; error?: string }
 
@@ -225,15 +232,17 @@ export async function assignCourierViaTrustedWorker(args: {
   });
 }
 
-type OrderFlowAction = 'payment-confirm' | 'delivery-progress' | 'courier-return';
+type OrderFlowAction = 'payment-confirm' | 'payment-proof-decision' | 'delivery-progress' | 'courier-return';
 
 const ORDER_FLOW_FAIL_AR: Record<OrderFlowAction, string> = {
   'payment-confirm': 'تأكيد الاستلام ما كملش، ومفيش حاجة اتغيرت.',
+  'payment-proof-decision': 'قرار إثبات التحويل ما كملش، ومفيش حاجة اتغيرت.',
   'delivery-progress': 'تسجيل مرحلة التوصيل ما كملش، ومفيش حاجة اتغيرت. لو الخدمة لسه مش مفعّلة على دوايا الأساسي، الحالة هتفضل زي ما هي لحد ما تتفعّل.',
   'courier-return': 'تسجيل التسليم الجزئي ما كملش، ومفيش حاجة اتغيرت لا في المخزون ولا في الفلوس.',
 };
 const ORDER_FLOW_OK_AR: Record<OrderFlowAction, string> = {
   'payment-confirm': 'تم تأكيد استلام المبلغ.',
+  'payment-proof-decision': 'اتسجل قرار إثبات التحويل، والعميل هيوصله.',
   'delivery-progress': 'اتسجلت مرحلة التوصيل.',
   'courier-return': 'اتسجل التسليم الجزئي ورجع المرتجع للمخزون.',
 };
@@ -344,7 +353,10 @@ export async function courierReturnViaTrustedWorker(args: {
  * Server-only transition: POST {base}/api/orders/:id/payment-confirm {}
  * The endpoint authorizes the assigned pharmacy (or assigned courier)
  * and stamps the order; there is no direct-Firestore fallback, because
- * the rules deny client writes to the payment field.
+ * the rules deny client writes to the payment field. For a transfer
+ * the server additionally requires a submitted proof screenshot
+ * (commerceOrderPaymentProofs/{orderId}) — confirming blind, without
+ * the patient's «حوّلت» screenshot under review, fails closed.
  */
 export async function paymentConfirmViaTrustedWorker(args: {
   orderId: string;
@@ -359,5 +371,49 @@ export async function paymentConfirmViaTrustedWorker(args: {
   return {
     ok: r.ok, status: r.status, already: r.already, error: r.error, message: r.message,
     paymentStatus: typeof r.paymentStatus === 'string' ? r.paymentStatus : undefined,
+  };
+}
+
+const PROOF_DECISION_OK_AR: Record<PaymentProofDecision, string> = {
+  reject: 'اترفض إثبات التحويل، والعميل هيوصله السبب عشان يرفع صورة جديدة.',
+  needs_clearer: 'طلبنا من العميل صورة أوضح، وهيوصله السبب عشان يرفعها تاني.',
+};
+
+/**
+ * Reject a transfer proof screenshot, or ask the patient for a clearer
+ * one: POST {base}/api/orders/:id/payment-proof-decision
+ * { decision: 'reject' | 'needs_clearer', reason }
+ * Owner/manager of the assigned pharmacy only (server-enforced; the
+ * caller also gates on confirmPaymentReceipt). The reason is mandatory
+ * and bounded, validated before any network call, and the body carries
+ * exactly {decision, reason} — nothing smuggled. The server deletes
+ * the rejected/unclear image at once, stamps proof_rejected /
+ * proof_needs_clearer on the order and notifies the patient to
+ * re-upload; there is no direct-Firestore fallback.
+ */
+export async function paymentProofDecisionViaTrustedWorker(args: {
+  orderId: string;
+  idToken: string;
+  decision: PaymentProofDecision;
+  reason: string;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): Promise<TrustedOrderResult & { paymentStatus?: string; proofStatus?: string }> {
+  const invalid = validatePaymentProofDecision(args.decision, args.reason);
+  if (invalid) return { ok: false, error: 'INVALID_PROOF_DECISION', message: invalid };
+  const r = await postOrderFlowAction({
+    orderId: args.orderId, idToken: args.idToken, action: 'payment-proof-decision',
+    body: { decision: args.decision, reason: String(args.reason).trim() },
+    baseUrl: args.baseUrl, fetchFn: args.fetchFn,
+  });
+  return {
+    ok: r.ok, status: r.status, already: r.already, error: r.error,
+    // Prefer the server's own message; fall back to the decision-specific
+    // Arabic copy when the endpoint returned none.
+    message: r.ok && r.message === ORDER_FLOW_OK_AR['payment-proof-decision']
+      ? PROOF_DECISION_OK_AR[args.decision]
+      : r.message,
+    paymentStatus: typeof r.paymentStatus === 'string' ? r.paymentStatus : undefined,
+    proofStatus: typeof r.proofStatus === 'string' ? r.proofStatus : undefined,
   };
 }

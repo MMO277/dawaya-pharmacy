@@ -115,3 +115,24 @@ test('app wiring: snapshot saved online only, cleared on logout/revocation, read
   assert.match(firebase, /memoryLocalCache\(\)/);
   assert.ok(!firebase.includes('persistentLocalCache'));
 });
+
+test('payment-proof image/reason never enter the offline snapshot', async () => {
+  const snap = await buildOfflineSnapshot({
+    ...input,
+    orders: [{
+      id: 'ord-proof', status: 'preparing', total: 235, createdAtMs: 456,
+      payment: {
+        method: 'vodafone_cash', status: 'transfer_reported',
+        proofStatus: 'submitted', proofDecisionReason: 'PROOF-REASON-SECRET',
+        imageDataUrl: 'data:image/jpeg;base64,PROOFIMAGESECRET',
+      },
+      paymentProof: { imageDataUrl: 'data:image/jpeg;base64,PROOFIMAGESECRET' },
+    }],
+  });
+  assert.ok(snap);
+  assert.deepEqual(snap.orders, [{ id: 'ord-proof', status: 'preparing', total: 235, createdAtMs: 456 }]);
+  const text = JSON.stringify(snap);
+  for (const secret of ['PROOFIMAGESECRET', 'PROOF-REASON-SECRET', 'imageDataUrl', 'transfer_reported']) {
+    assert.ok(!text.includes(secret), secret);
+  }
+});
