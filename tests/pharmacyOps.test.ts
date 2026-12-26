@@ -86,7 +86,8 @@ test('App wiring: join/discounts/open-status are Firestore, not localStorage', (
   assert.ok(app.includes('clearDpLocalStorage(localStorage)'));
   assert.ok(app.includes('handleSignOut'));
   // Admin decision is honestly deferred to main Dawaya provisioning.
-  assert.ok(app.includes('القرار والتفعيل بيتموا من إدارة دوايا الرئيسي'));
+  assert.ok(app.includes('القرار والتفعيل والمتابعة بيتموا من إدارة دوايا الرئيسي'));
+  assert.ok(app.includes('https://dawaya.online/admin?tab=pharmacy_followup'));
   assert.ok(!app.includes('اتقبلت، وتظهر للعملاء'));
 });
 
@@ -213,8 +214,9 @@ test('App wiring: chat/inventory are Firestore, linking test and push are locked
   assert.ok(!app.includes('اتعمل طلب جديد'));
   assert.ok(app.includes('إشعارات Push لسه مش مفعّلة'));
   assert.ok(app.includes('اختبار الاتصال (غير متاح بعد)'));
-  // Join approval locked, not a fake action.
-  assert.ok(app.includes('موافقة وتفعيل — من إدارة دوايا الرئيسي'));
+  // Join approval is a real main-admin link, not a fake/disabled action.
+  assert.ok(app.includes('فتح متابعة وتحكم الصيدليات في إدارة دوايا الرئيسي'));
+  assert.ok(!app.includes('موافقة وتفعيل — من إدارة دوايا الرئيسي'));
   assert.ok(!app.includes('toast(\'الموافقة والتفعيل'));
 });
 
