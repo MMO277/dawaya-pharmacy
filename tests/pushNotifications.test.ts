@@ -68,7 +68,7 @@ test('APK build wires FCM: plugin, google-services, permission, default channel'
   assert.ok(workflow.includes('npx cap sync android'));
   const pkg = JSON.parse(read('package.json'));
   assert.ok(pkg.dependencies['@capacitor/push-notifications']);
-  assert.equal(pkg.scripts['capacitor:sync:after'], 'node scripts/patch-android-push.mjs');
+  assert.equal(pkg.scripts['capacitor:sync:after'], 'node scripts/patch-android-push.mjs && node scripts/patch-android-biometric.mjs');
   const config = read('capacitor.config.ts');
   assert.ok(config.includes('PushNotifications'));
   assert.ok(!config.includes('LocalNotifications'));

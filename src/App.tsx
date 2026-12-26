@@ -42,6 +42,11 @@ import {
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
 import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, shouldFallbackToRedirect } from './authErrors';
 import { initPharmacyPush, unregisterPharmacyPush } from './pushNotifications';
+import {
+  biometricErrorMessageAr, biometricStatus, clearBiometricLockBinding,
+  disableBiometricLock, enableBiometricLock, hasBiometricBridge,
+  registerBiometricFallbackHandler,
+} from './biometricLock';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -133,6 +138,7 @@ const egp = (n: number) => `${n.toLocaleString('ar-EG')} ج.م`;
 // pharmacy that just signed out and must never surface for the next account
 // on a shared device (legacy keys from older builds).
 async function signOutEverywhere() {
+  clearBiometricLockBinding();
   return performSignOut({
     isNative: Capacitor.isNativePlatform(),
     nativeSignOut: () => FirebaseAuthentication.signOut(),
@@ -161,6 +167,7 @@ export default function App() {
   const [openState, setOpenState] = useState<OperatingStatus>('closed');
   const [openStateKnown, setOpenStateKnown] = useState(false);
   const openStateChangedAt = useRef(0);
+  const handleSignOutRef = useRef<() => Promise<void>>(async () => {});
   const [pharmacyName, setPharmacyName] = useState('');
   const [prep, setPrep] = useState(20);
   const [notice, setNotice] = useState('');
@@ -177,6 +184,11 @@ export default function App() {
   const pricesUploaded = items.length > 0;
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1250); return () => clearTimeout(t); }, []);
+  useEffect(() => {
+    registerBiometricFallbackHandler(async () => {
+      await handleSignOutRef.current().catch(() => {});
+    });
+  }, []);
   useEffect(() => {
     const on = () => setOnline(true);
     const off = () => setOnline(false);
@@ -557,6 +569,7 @@ export default function App() {
     if (result.nativeFailed) setAuthError('خرجت من التطبيق، بس جلسة جوجل على الجهاز ما اتمسحتش. اقفل التطبيق وافتحه قبل ما حد تاني يدخل.');
     else if (result.localClearFailed) setAuthError('خرجت، بس بيانات الجهاز المحلية ما اتمسحتش كلها.');
   };
+  handleSignOutRef.current = handleSignOut;
 
   if (splash) return (
     <main className="splash">
@@ -643,6 +656,7 @@ export default function App() {
         {activeTab === 'reports' && <Reports orders={orders} items={items} />}
         {activeTab === 'account' && (
           <Account
+            uid={user?.uid || ''}
             staffRole={staffRole} prep={prep} setPrep={setPrep} savePrep={() => void savePrep()}
             deliveryFee={deliveryFee} saveDeliveryFee={(fee: number) => void saveDeliveryFee(fee)}
             toast={toast} pharmacyId={pharmacyId}
@@ -1815,7 +1829,8 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
   );
 }
 
-function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDeliveryFee, toast, pharmacyId }: {
+function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDeliveryFee, toast, pharmacyId }: {
+  uid: string;
   staffRole: string; prep: number; setPrep: (n: number) => void; savePrep: () => void;
   deliveryFee: number | null; saveDeliveryFee: (fee: number) => void;
   toast: (m: string) => void; pharmacyId?: string;
@@ -1825,6 +1840,36 @@ function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDelivery
   const canOperating = can(staffRole, 'manageOperating');
   const canDelivery = can(staffRole, 'manageDeliveryFee');
   const canLinking = can(staffRole, 'manageLinking');
+  // Biometric app lock: only inside the Android app, only when the phone
+  // has an enrolled fingerprint/face. Otherwise the card is hidden.
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
+  useEffect(() => {
+    if (!uid || !hasBiometricBridge()) { setBiometricAvailable(false); return; }
+    const status = biometricStatus();
+    setBiometricAvailable(Boolean(status?.available));
+    setBiometricEnabled(Boolean(status?.enabled && status?.uid === uid));
+  }, [uid]);
+  const toggleBiometricLock = async () => {
+    if (!uid || biometricBusy) return;
+    setBiometricBusy(true);
+    try {
+      const result = biometricEnabled
+        ? await disableBiometricLock()
+        : await enableBiometricLock(uid);
+      if (result.ok) {
+        setBiometricEnabled(!biometricEnabled);
+        toast(biometricEnabled
+          ? 'اتوقف قفل البصمة. التطبيق هيفتح على طول من غير بصمة.'
+          : 'اتفعّل قفل البصمة. كل مرة تفتح التطبيق أو ترجعله بعد شوية هيطلب بصمتك أو قفل الموبايل، وتقدر دايمًا تدخل بحساب جوجل.');
+      } else if (result.code !== 'user-cancelled' && result.code !== 'negative-button') {
+        toast(biometricErrorMessageAr(result.code));
+      }
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
   return (
     <section>
       <h2>الحساب والإعدادات</h2>
@@ -1856,6 +1901,26 @@ function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDelivery
           </div>
           <p className="muted">وقت التجهيز ورسوم التوصيل بيتحفظوا في السحابة وباينين للعميل (إلا لو الإدارة مفعّلة رسوم موحّدة). ساعات العمل والحد الأدنى لسه مش مربوطين، فمقفولين من غير قيم وهمية — وحالة الفتح والقفل بتتظبط يدويًا من فوق.</p>
         </article>
+
+        {biometricAvailable && (
+          <article className="card">
+            <h3>قفل التطبيق بالبصمة</h3>
+            <p className="muted">لما تفعّله، التطبيق هيطلب بصمتك أو قفل الموبايل كل مرة تفتحه أو ترجعله بعد ما تبعد عنه شوية، عشان طلبات ومحادثات الصيدلية ما تبقاش مفتوحة لأي حد ماسك الموبايل. جلستك بتفضل محفوظة، ولو البصمة ما اشتغلتش تقدر دايمًا تدخل بحساب جوجل.</p>
+            <div className="row wrap">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={biometricEnabled}
+                aria-label="قفل التطبيق بالبصمة"
+                className={biometricEnabled ? 'primary' : 'ghost'}
+                disabled={biometricBusy}
+                onClick={() => void toggleBiometricLock()}
+              >
+                {biometricBusy ? 'استنى لحظة…' : biometricEnabled ? 'مفعّل — اضغط للإيقاف' : 'تفعيل قفل البصمة'}
+              </button>
+            </div>
+          </article>
+        )}
 
         <article className="card">
           <h3>خصوصية الروشتات والمحادثات</h3>

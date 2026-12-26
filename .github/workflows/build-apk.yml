@@ -69,6 +69,9 @@ jobs:
         if: steps.signing.outputs.mode == 'release'
       - run: npx cap sync android
         if: steps.signing.outputs.mode == 'release'
+      - name: Wire biometric app lock into generated Android project
+        if: steps.signing.outputs.mode == 'release'
+        run: node scripts/patch-android-biometric.mjs
       - name: Apply original Dawaya logo as launcher icon (after cap sync)
         if: steps.signing.outputs.mode == 'release'
         run: |
