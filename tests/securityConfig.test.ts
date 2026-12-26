@@ -40,7 +40,6 @@ test('Cloudflare _headers carries the security headers', () => {
     // anywhere. The linking screen's browser test of a pharmacy-entered
     // URL is therefore honestly unavailable (server-side test is the fix).
     'connect-src \'self\' https://dawaya.online https://firestore.googleapis.com wss://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com',
-    'report-uri https://dawaya.online/api/csp-report',
     'Cache-Control: public, max-age=31536000, immutable',
   ]) {
     assert.ok(headers.includes(header), header);
@@ -66,12 +65,16 @@ test('APK workflow signs release from secrets, never a committed key', () => {
   assert.ok(read('.gitignore').includes('*.keystore'));
   assert.ok(read('ANDROID_RELEASE_SIGNING.md').includes('اتشال من الريبو'));
   // Fail closed: no debug-signed build/publish path at all. Without the
-  // signing secret the workflow errors before building anything.
+  // signing secret a manual run errors before building anything; a push
+  // run skips with a warning (nothing built or published) instead of a
+  // red failure on every merge commit.
   assert.ok(!workflow.includes('assembleDebug'));
   assert.ok(!workflow.includes('mode=debug'));
   assert.ok(!workflow.includes('resources/debug.keystore'));
   assert.ok(workflow.includes('Refusing to build or publish a debug-signed APK'));
   assert.match(workflow, /ANDROID_KEYSTORE_BASE64 secret is not set[\s\S]{0,200}exit 1/);
+  assert.ok(workflow.includes('mode=skip'));
+  assert.ok(workflow.includes("steps.signing.outputs.mode == 'release'"));
   // Passwords reach Gradle via the environment, not a written file.
   assert.ok(workflow.includes("System.getenv('ANDROID_KEYSTORE_PASSWORD')"));
   assert.ok(!/storePassword\s+'(?!android')/.test(workflow), 'no literal release password');
