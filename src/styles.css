@@ -360,3 +360,20 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
 }
 
 .admin-control-link{display:inline-flex;align-items:center;min-height:44px;padding:10px 16px;border-radius:12px;background:linear-gradient(135deg,#138866,#0097a7);color:#fff;font-weight:800;text-decoration:none}
+
+/* SmartChoiceSelect — same dropdown look as main Dawaya (2026-12-26).
+   Native Android <select> sheets are banned in both apps. */
+.dawaya-smart-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;margin-top:6px;padding:10px 12px;border:1.5px solid rgba(19,136,102,.45);border-radius:12px;background:#0d1f38;color:#eef6f8;font-weight:700;text-align:right}
+.dawaya-smart-select-trigger:hover{border-color:#138866}
+.dawaya-smart-select-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dawaya-smart-select-arrow{display:inline-flex;color:#2ee6c8;flex:none}
+.dawaya-smart-select-backdrop{position:fixed;inset:0;z-index:80;background:rgba(8,20,38,.62);display:flex;align-items:flex-end;justify-content:center;padding:12px}
+.dawaya-smart-select-sheet{background:#10263f;color:#eef6f8;border:1px solid rgba(255,255,255,.14);border-radius:22px;padding:18px;width:min(560px,100%);max-height:92vh;overflow:auto;box-shadow:0 24px 60px rgba(0,0,0,.4)}
+.dawaya-smart-select-header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.dawaya-smart-select-header h3{margin:0}
+.dawaya-smart-select-close{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;border-radius:12px}
+.dawaya-smart-select-grid{display:grid;gap:8px;margin-top:10px}
+.dawaya-smart-select-option{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:48px;padding:12px 14px;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:#0d1f38;color:#eef6f8;font-weight:700;text-align:right}
+.dawaya-smart-select-option small{color:#a9c3d4;font-weight:600}
+.dawaya-smart-select-option.selected{border-color:#138866;background:rgba(19,136,102,.18)}
+@media(min-width:761px){.dawaya-smart-select-backdrop{align-items:center}}
