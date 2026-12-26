@@ -199,7 +199,7 @@ test('delivery fee and linking URL validation fail closed', () => {
   }
 });
 
-test('App wiring: chat/inventory are Firestore, linking test and push are locked', () => {
+test('App wiring: chat/inventory are Firestore, linking test locked, push wired', () => {
   const app = read('src/App.tsx');
   assert.ok(app.includes("doc(db, 'commerceRxThreads', thread.id)"));
   assert.ok(app.includes('planRxReply'));
@@ -212,7 +212,8 @@ test('App wiring: chat/inventory are Firestore, linking test and push are locked
   assert.ok(!app.includes("load('dp-"));
   assert.ok(!app.includes("save('dp-"));
   assert.ok(!app.includes('اتعمل طلب جديد'));
-  assert.ok(app.includes('إشعارات Push لسه مش مفعّلة'));
+  assert.ok(!app.includes('إشعارات Push لسه مش مفعّلة'));
+  assert.ok(app.includes('initPharmacyPush'));
   assert.ok(app.includes('اختبار الاتصال (غير متاح بعد)'));
   // Join approval is a real main-admin link, not a fake/disabled action.
   assert.ok(app.includes('فتح متابعة وتحكم الصيدليات في إدارة دوايا الرئيسي'));
