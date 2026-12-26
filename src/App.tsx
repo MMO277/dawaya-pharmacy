@@ -41,6 +41,7 @@ import {
 } from './pharmacyOps';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
 import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, shouldFallbackToRedirect } from './authErrors';
+import { initPharmacyPush, unregisterPharmacyPush } from './pushNotifications';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -464,6 +465,19 @@ export default function App() {
     // never read now; delete it so it cannot leak to the next account.
     try { clearDpLocalStorage(localStorage); } catch { /* ignore */ }
   }, []);
+  useEffect(() => {
+    // Push (Android APK): only a pharmacy-bound account registers this
+    // device, so a locked phone hears about a new order. Owner/admin
+    // alone never registers — no pharmacy binding, no order alerts, and
+    // never any chat/Rx content (generic server copy only). Web no-ops.
+    if (!user || role !== 'pharmacy' || !pharmacyId) return;
+    let cleanup: (() => void) | undefined;
+    let cancelled = false;
+    void initPharmacyPush({ user, pharmacyId, onOpenOrders: () => setTab('orders') })
+      .then((fn) => { if (cancelled) fn(); else cleanup = fn; })
+      .catch(() => {});
+    return () => { cancelled = true; cleanup?.(); };
+  }, [user, role, pharmacyId]);
 
   const unread = threads.reduce((a, t) => a + t.unread, 0);
   const lowItems = items.filter((i) => i.qty <= i.lowAt);
@@ -521,6 +535,9 @@ export default function App() {
   // Logout: clear dp-* storage (in signOutEverywhere) AND every in-memory
   // trace of this account, so the next sign-in on this device starts clean.
   const handleSignOut = async () => {
+    // Stop this device receiving this pharmacy's push alerts before the
+    // session goes away (shared phone: next account must not hear them).
+    await unregisterPharmacyPush(user).catch(() => {});
     let result;
     try {
       result = await signOutEverywhere();
@@ -1099,7 +1116,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
         </div>
         <p className="muted">وقت التجهيز المعلن: {prep} دقيقة</p>
       </section>
-      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا. التنبيهات جوه التطبيق أثناء فتحه — إشعارات Push لسه مش مفعّلة.</p></div>}
+      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا، وهيوصلك تنبيه على الموبايل حتى لو التطبيق مقفول (بعد تثبيت نسخة Android والموافقة على الإشعارات).</p></div>}
       <div className="grid">
         {orders.map((o) => {
           const busy = busyOrderId === o.id;
@@ -1777,7 +1794,7 @@ function Account({ staffRole, prep, setPrep, savePrep, deliveryFee, saveDelivery
         <ul>
           <li>دوايا صيدليات تطبيق موبايل Capacitor من نفس كود الويب، زي دوايا الأساسي، وبيحمّل أحدث نسخة منشورة عند الفتح.</li>
           <li>التطبيقان متوصلين على نفس Firebase والحساب والأدوار والطلبات ومحادثات الروشتات.</li>
-          <li>إشعارات Push لسه مش مفعّلة: مفيش تسجيل جهاز ولا إرسال من السيرفر بعد. التنبيهات الظاهرة جوه التطبيق أثناء فتحه بس.</li>
+          <li>إشعارات Push: نسخة Android بتسجّل الجهاز لصيدليتك بعد الموافقة على الإشعارات، وبيوصلك تنبيه عام عند طلب أو رسالة جديدة حتى لو الجهاز مقفول — من غير اسم عميل أو محتوى محادثة أو روشتة على شاشة القفل.</li>
           <li>من غير نت، التطبيق يعرض آخر بيانات وصلت ويقفل الإجراءات بدل ما يحفظ وهميًا. بيانات الطلبات والروشتات مش بتتخزن على الجهاز بعد الخروج.</li>
           <li>نسخة Android الرسمية لازم تتوقع بمفتاح Release خاص بصاحب المنصة محفوظ بره الريبو؛ من غيره البناء بيقف ومش بينشر نسخة Debug.</li>
         </ul>

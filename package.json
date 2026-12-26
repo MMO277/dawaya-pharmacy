@@ -3,6 +3,7 @@
     "@capacitor-firebase/authentication": "^9.0.0",
     "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
+    "@capacitor/push-notifications": "^9.0.3",
     "firebase": "^13.5.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -27,7 +28,7 @@
     "typecheck": "tsc --noEmit",
     "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name dawaya-pharmacy",
     "pages:dev": "npx wrangler pages dev dist",
-    "test": "node --test tests/orderTransaction.test.ts tests/unitRules.test.ts tests/roleResolution.test.ts tests/pharmacyRegistry.test.ts tests/trustedOrderAcceptClient.test.ts tests/orderDecisions.test.ts tests/authErrors.test.ts tests/securityConfig.test.ts tests/listenerBounds.test.ts tests/paymentMethods.test.ts tests/pharmacyOps.test.ts tests/permissions.test.ts tests/orderPolicy.test.ts tests/deliverySync.test.ts tests/costSeparation.test.ts tests/dropdownUnify.test.ts"
+    "test": "node --test tests/orderTransaction.test.ts tests/unitRules.test.ts tests/roleResolution.test.ts tests/pharmacyRegistry.test.ts tests/trustedOrderAcceptClient.test.ts tests/orderDecisions.test.ts tests/authErrors.test.ts tests/securityConfig.test.ts tests/listenerBounds.test.ts tests/paymentMethods.test.ts tests/pharmacyOps.test.ts tests/permissions.test.ts tests/orderPolicy.test.ts tests/deliverySync.test.ts tests/costSeparation.test.ts tests/dropdownUnify.test.ts tests/pushNotifications.test.ts"
   },
   "type": "module",
   "version": "0.2.0"

@@ -40,9 +40,11 @@ const config: CapacitorConfig = {
       skipNativeAuth: true,
       providers: ['google.com'],
     },
-    LocalNotifications: {
-      smallIcon: 'ic_launcher',
-      iconColor: '#00BFD0',
+    PushNotifications: {
+      // Foreground: banner + sound too, so a new order is heard even
+      // while the pharmacy is looking at another tab. Background/locked
+      // delivery is FCM + the dawaya_pharmacy_orders channel.
+      presentationOptions: ['banner', 'list', 'sound'],
     },
     SplashScreen: {
       launchShowDuration: 1800,

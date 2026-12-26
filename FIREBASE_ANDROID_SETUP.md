@@ -10,3 +10,27 @@ Native Google sign-in (account chooser bottom sheet) will fail until the Android
 6. Rebuild APK. The app then shows the native Google account chooser inside the app; web keeps popup sign-in.
 
 Until step 4 is done, the APK shows a clear Arabic error instead of silently failing.
+
+## Push notifications (FCM, new order on a locked phone)
+
+Implemented in code (2026-12-26): `@capacitor/push-notifications` in the
+APK, Android 13+ permission asked after pharmacy sign-in, high-importance
+channel `dawaya_pharmacy_orders` (private on the lock screen), token
+registered with the trusted Dawaya server bound to the account + pharmacy
+(server verifies membership; tokens are server-only), and the server
+sends a generic "new order" push — no patient name, items, chat or
+prescription content. FCM is free on the Spark plan; no billing.
+
+What still gates real delivery, in order:
+
+1. The release signing key + four GitHub secrets
+   (`ANDROID_RELEASE_SIGNING.md`) — without them no APK is published.
+2. Registering the release SHA-1/SHA-256 in Firebase (step 3 above) and
+   committing the refreshed `resources/google-services.json` if Firebase
+   issues a new one. The committed file currently carries only the old
+   debug certificate for `online.dawaya.pharmacy`; FCM token minting
+   itself works from the package + project config, but Google sign-in
+   needs the release fingerprint.
+3. Installing that release APK once on a real pharmacy phone, signing in
+   as a pharmacy member, and allowing notifications — then a staging
+   order proves locked-device delivery end to end.
