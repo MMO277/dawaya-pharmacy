@@ -27,7 +27,9 @@ concurrency:
 #     ANDROID_KEY_ALIAS          key alias inside the keystore
 #     ANDROID_KEY_PASSWORD       key password
 #   FAIL CLOSED: without those secrets (and outside the explicit
-#   ephemeral dry-run) the workflow errors out and publishes nothing.
+#   ephemeral dry-run) nothing is built or published. A manual
+#   workflow_dispatch run errors out; a push run skips with a warning
+#   instead of failing red on every merge commit.
 #   There is no debug-signed fallback: the committed debug key is public,
 #   so a debug-signed "latest" APK would let anyone sign an update.
 jobs:
@@ -44,6 +46,7 @@ jobs:
         env:
           HAS_RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
           EPHEMERAL_RELEASE_TEST: ${{ inputs.ephemeral_release_test }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EPHEMERAL_RELEASE_TEST" = "true" ]; then
             echo "mode=release" >> "$GITHUB_OUTPUT"
@@ -51,15 +54,23 @@ jobs:
           elif [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Release signing secret found: building a release-signed APK."
+          elif [ "$EVENT_NAME" = "push" ]; then
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Refusing to build or publish a debug-signed APK; skipping this push run. Set the four release signing secrets per ANDROID_RELEASE_SIGNING.md to enable release builds."
           else
             echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set. Refusing to build or publish a debug-signed APK. Set the four release signing secrets per ANDROID_RELEASE_SIGNING.md, then re-run."
             exit 1
           fi
       - run: npm ci
+        if: steps.signing.outputs.mode == 'release'
       - run: npm run build
+        if: steps.signing.outputs.mode == 'release'
       - run: npx cap add android
+        if: steps.signing.outputs.mode == 'release'
       - run: npx cap sync android
+        if: steps.signing.outputs.mode == 'release'
       - name: Apply original Dawaya logo as launcher icon (after cap sync)
+        if: steps.signing.outputs.mode == 'release'
         run: |
           set -e
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
@@ -73,6 +84,7 @@ jobs:
           sed -i 's/#FFFFFF/#D2D1A3/' android/app/src/main/res/values/ic_launcher_background.xml
           grep -q '@mipmap/ic_launcher_foreground' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
       - name: Apply Firebase Android config and monotonic version
+        if: steps.signing.outputs.mode == 'release'
         run: |
           set -e
           cp resources/google-services.json android/app/google-services.json
@@ -159,6 +171,7 @@ jobs:
             -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
             | grep -E 'SHA1:|SHA256:'
       - name: Build APK
+        if: steps.signing.outputs.mode == 'release'
         working-directory: android
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
@@ -166,6 +179,7 @@ jobs:
           set -e
           ./gradlew assembleRelease
       - name: Verify APK signature
+        if: steps.signing.outputs.mode == 'release'
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
@@ -198,12 +212,12 @@ jobs:
           fi
           echo "Release signature verified: signer is not the debug key."
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.dry_run && !inputs.ephemeral_release_test }}
+        if: ${{ steps.signing.outputs.mode == 'release' && !inputs.dry_run && !inputs.ephemeral_release_test }}
         with:
           name: dawaya-pharmacy-${{ steps.signing.outputs.mode }}-apk
           path: android/app/build/outputs/apk/${{ steps.signing.outputs.mode }}/app-${{ steps.signing.outputs.mode }}.apk
       - name: Publish APK to latest release
-        if: ${{ !inputs.dry_run && !inputs.ephemeral_release_test }}
+        if: ${{ steps.signing.outputs.mode == 'release' && !inputs.dry_run && !inputs.ephemeral_release_test }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
