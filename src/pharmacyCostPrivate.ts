@@ -35,14 +35,12 @@ export function saneCostValue(v: unknown): number | null {
 /** Cost fields of one inventory entry, sanitized; {} when none. */
 export function extractCostEntry(entry: unknown): PharmacyCostEntry {
   if (!isMap(entry)) return {};
-  const out: PharmacyCostEntry = {};
-  for (const key of COST_KEYS) {
-    if (key in entry) {
-      const v = saneCostValue(entry[key]);
-      if (v !== null) out[key] = v;
-    }
-  }
-  return out;
+  return Object.fromEntries(
+    COST_KEYS
+      .filter((key) => key in entry)
+      .map((key) => [key, saneCostValue(entry[key])] as const)
+      .filter(([, v]) => v !== null),
+  ) as PharmacyCostEntry;
 }
 
 export function hasCostKeys(entry: unknown): boolean {
@@ -65,20 +63,24 @@ export function stripCostKeys<T extends Record<string, unknown>>(entry: T): T {
 export function splitInventoriesCost<T extends Record<string, unknown>>(
   inventories: Record<string, T> | null | undefined,
 ): { inventories: Record<string, T>; costs: PharmacyCosts; hadLegacyCost: boolean } {
-  const stripped: Record<string, T> = {};
-  const costs: PharmacyCosts = {};
   let hadLegacyCost = false;
+  const strippedEntries: Array<[string, T]> = [];
+  const costEntries: Array<[string, PharmacyCostEntry]> = [];
   for (const [medId, entry] of Object.entries(inventories || {})) {
     if (!isMap(entry)) {
-      stripped[medId] = entry;
+      strippedEntries.push([medId, entry]);
       continue;
     }
     if (hasCostKeys(entry)) hadLegacyCost = true;
     const cost = extractCostEntry(entry);
-    if (Object.keys(cost).length) costs[medId] = cost;
-    stripped[medId] = stripCostKeys(entry);
+    if (Object.keys(cost).length) costEntries.push([medId, cost]);
+    strippedEntries.push([medId, stripCostKeys(entry)]);
   }
-  return { inventories: stripped, costs, hadLegacyCost };
+  return {
+    inventories: Object.fromEntries(strippedEntries) as Record<string, T>,
+    costs: Object.fromEntries(costEntries) as PharmacyCosts,
+    hadLegacyCost,
+  };
 }
 
 /**
@@ -91,26 +93,26 @@ export function mergeCostsIntoInventories<T extends Record<string, unknown>>(
   inventories: Record<string, T> | null | undefined,
   costs: PharmacyCosts | null | undefined,
 ): Record<string, T> {
-  const out: Record<string, T> = {};
-  for (const [medId, entry] of Object.entries(inventories || {})) {
-    const base = isMap(entry) ? stripCostKeys(entry) : entry;
-    const cost = isMap(costs?.[medId]) ? extractCostEntry(costs[medId]) : {};
-    out[medId] = (Object.keys(cost).length
-      ? { ...(base as Record<string, unknown>), ...cost }
-      : base) as T;
-  }
-  return out;
+  return Object.fromEntries(
+    Object.entries(inventories || {}).map(([medId, entry]) => {
+      const baseEntry = isMap(entry) ? stripCostKeys(entry) : entry;
+      const cost = isMap(costs?.[medId]) ? extractCostEntry(costs[medId]) : {};
+      const merged = (Object.keys(cost).length
+        ? { ...(baseEntry as Record<string, unknown>), ...cost }
+        : baseEntry) as T;
+      return [medId, merged] as const;
+    }),
+  ) as Record<string, T>;
 }
 
 /** Sanitize a costs map read from Firestore (drop junk entries). */
 export function sanitizeCosts(raw: unknown): PharmacyCosts {
   if (!isMap(raw)) return {};
-  const out: PharmacyCosts = {};
-  for (const [medId, entry] of Object.entries(raw)) {
-    const cost = extractCostEntry(entry);
-    if (Object.keys(cost).length) out[medId] = cost;
-  }
-  return out;
+  return Object.fromEntries(
+    Object.entries(raw)
+      .map(([medId, entry]) => [medId, extractCostEntry(entry)] as const)
+      .filter(([, cost]) => Object.keys(cost).length),
+  ) as PharmacyCosts;
 }
 
 /** Only the pharmacy's own owner/manager may see or write costs. */
