@@ -64,7 +64,8 @@ test('App gates payment/linking fetches and order actions by permission', () => 
   assert.ok(app.includes("can(staffRole, 'decideOrders')"));
   assert.ok(app.includes("can(staffRole, 'confirmPaymentReceipt')"));
   // Platform admin gets no pharmacy binding / private listeners.
-  assert.ok(app.includes("if (ADMIN_ROLES.includes(r)) { setPharmacyId('')"));
+  assert.ok(app.includes('if (ADMIN_ROLES.includes(r)) {'));
+  assert.ok(app.includes("await clearOfflineSnapshot();\n          setPharmacyId(''); setRole('owner')"));
   assert.ok(app.includes('const isPharmacy = role === \'pharmacy\' && !!pharmacyId'));
   const actions = read('src/orderActions.ts');
   assert.ok(actions.includes('ACTION_PERMISSION'));

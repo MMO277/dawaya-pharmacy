@@ -47,6 +47,7 @@ import {
   disableBiometricLock, enableBiometricLock, hasBiometricBridge,
   registerBiometricFallbackHandler,
 } from './biometricLock';
+import { clearOfflineSnapshot, loadOfflineSnapshot, saveOfflineSnapshot } from './offlineSnapshot';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -177,6 +178,13 @@ export default function App() {
   const [pharmacyId, setPharmacyId] = useState('');
   const [syncError, setSyncError] = useState('');
   const [online, setOnline] = useState(() => !isOffline());
+  // Offline last-opened summary (encrypted, account-bound; see
+  // offlineSnapshot.ts). snapshotMode = showing that summary read-only
+  // because live role/data could not load; it ends when the net returns.
+  const [snapshotMode, setSnapshotMode] = useState(false);
+  const [snapshotSavedAt, setSnapshotSavedAt] = useState(0);
+  const snapshotModeRef = useRef(false);
+  const [syncEpoch, setSyncEpoch] = useState(0);
   const [fromCache, setFromCache] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState(0);
   // Prices are "uploaded" exactly when Firestore inventory exists —
@@ -190,7 +198,14 @@ export default function App() {
     });
   }, []);
   useEffect(() => {
-    const on = () => setOnline(true);
+    const on = () => {
+      setOnline(true);
+      if (snapshotModeRef.current) {
+        snapshotModeRef.current = false;
+        setSnapshotMode(false);
+        setSyncEpoch((n) => n + 1);
+      }
+    };
     const off = () => setOnline(false);
     window.addEventListener('online', on);
     window.addEventListener('offline', off);
@@ -234,14 +249,51 @@ export default function App() {
           roleDoc: roleSnap?.exists() ? (roleSnap.data() as any) : null,
           staffDoc: staffSnap?.exists() ? (staffSnap.data() as any) : null,
         });
-        setStaffRole(r);
         // Platform admin alone gets no pharmacy binding here: admin must
         // not read a pharmacy's orders/chat/Rx/inventory/payment data.
         // A pharmacy dashboard needs an explicit pharmacy role AND its
         // pharmacyId — a bare pharmacyId no longer grants access.
-        if (ADMIN_ROLES.includes(r)) { setPharmacyId(''); setRole('owner'); setTab('admin'); }
-        else if (PHARMACY_ROLES.includes(r) && pharmacyId) { setPharmacyId(pharmacyId); setRole('pharmacy'); setTab('orders'); }
-        else { setPharmacyId(''); setRole('applicant'); }
+        if (ADMIN_ROLES.includes(r)) {
+          setStaffRole(r);
+          await clearOfflineSnapshot();
+          setPharmacyId(''); setRole('owner'); setTab('admin');
+        } else if (PHARMACY_ROLES.includes(r) && pharmacyId) {
+          setStaffRole(r);
+          snapshotModeRef.current = false; setSnapshotMode(false);
+          setPharmacyId(pharmacyId); setRole('pharmacy'); setTab('orders');
+        } else if (isOffline() || (!roleSnap && !staffSnap)) {
+          // Offline (or role reads unreachable): same login, last saved
+          // summary read-only. The snapshot is account-bound + encrypted;
+          // another account's summary cannot decrypt and is discarded.
+          // Live writes stay closed; server rules still decide on reconnect.
+          const snap = await loadOfflineSnapshot(u.uid);
+          if (snap) {
+            snapshotModeRef.current = true; setSnapshotMode(true);
+            setSnapshotSavedAt(snap.savedAt);
+            setStaffRole(snap.staffRole);
+            setPharmacyId(snap.pharmacyId);
+            setOpenState(snap.operatingStatus); setOpenStateKnown(true);
+            setOrders(snap.orders.map((o) => ({
+              id: o.id, customer: '—', phone: '', lines: [],
+              status: o.status as OrderStatus,
+              createdAt: o.createdAtMs ? new Date(o.createdAtMs).toLocaleString('ar-EG') : '',
+              createdAtMs: o.createdAtMs, total: o.total ?? undefined,
+            })));
+            setItems(snap.inventory.map((i) => ({
+              id: i.sku, name: i.sku, ingredient: '', price: 0, qty: i.qty,
+              barcode: '', rxOnly: false, lowAt: 3,
+            })));
+            setRole('pharmacy'); setTab('orders');
+          } else {
+            setStaffRole(r); setPharmacyId(''); setRole('applicant');
+          }
+        } else {
+          // Online and this account is not pharmacy staff (never was, or
+          // the role was revoked): any saved summary must not survive.
+          setStaffRole(r);
+          await clearOfflineSnapshot();
+          setPharmacyId(''); setRole('applicant');
+        }
       } catch (e: any) { setAuthError(authErrMsg(e)); setStaffRole(''); setPharmacyId(''); setRole('applicant'); }
       setAuthLoading(false);
     });
@@ -251,6 +303,9 @@ export default function App() {
 
   // Live Firestore wiring — same collections as main Dawaya.
   useEffect(() => {
+    // Showing the offline summary: keep it exactly as saved until the net
+    // returns (syncEpoch then re-runs this effect for live data).
+    if (snapshotModeRef.current && isOffline()) return;
     // Identity/tenant changed: never show the previous pharmacy's (or a
     // downgraded role's) data while new listeners load.
     setItems([]); setOrders([]); setThreads([]); setDiscounts([]);
@@ -472,7 +527,7 @@ export default function App() {
     );
     else setJoins([]);
     return () => { unsubOrders(); unsubRx(); unsubInv(); unsubProfile(); unsubPromos(); unsubJoins(); };
-  }, [user, role, pharmacyId, staffRole]);
+  }, [user, role, pharmacyId, staffRole, syncEpoch]);
   useEffect(() => {
     // Legacy cleanup: older builds persisted dp-* state locally. It is
     // never read now; delete it so it cannot leak to the next account.
@@ -491,6 +546,22 @@ export default function App() {
       .catch(() => {});
     return () => { cancelled = true; cleanup?.(); };
   }, [user, role, pharmacyId]);
+
+  // Keep the offline summary fresh: only from server-confirmed online
+  // data (never from cache, never while showing the summary itself).
+  useEffect(() => {
+    if (!user || role !== 'pharmacy' || !pharmacyId || !staffRole) return;
+    if (!online || fromCache || snapshotMode || lastSyncAt === 0) return;
+    const timer = setTimeout(() => {
+      void saveOfflineSnapshot({
+        uid: user.uid, pharmacyId, staffRole,
+        operatingStatus: openState,
+        orders: orders as unknown as Array<Record<string, unknown>>,
+        inventory: items as unknown as Array<Record<string, unknown>>,
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [user, role, pharmacyId, staffRole, online, fromCache, snapshotMode, lastSyncAt, openState, orders, items]);
 
   const unread = threads.reduce((a, t) => a + t.unread, 0);
   const lowItems = items.filter((i) => i.qty <= i.lowAt);
@@ -551,6 +622,10 @@ export default function App() {
     // Stop this device receiving this pharmacy's push alerts before the
     // session goes away (shared phone: next account must not hear them).
     await unregisterPharmacyPush(user).catch(() => {});
+    // The offline summary belongs to this account only: wipe it on logout
+    // so the next account on this device never sees it.
+    await clearOfflineSnapshot();
+    snapshotModeRef.current = false; setSnapshotMode(false); setSnapshotSavedAt(0);
     let result;
     try {
       result = await signOutEverywhere();
@@ -593,6 +668,7 @@ export default function App() {
     { id: 'admin', label: 'الإدارة العليا', badge: joins.filter((j) => j.state === 'pending').length, show: role === 'owner' },
   ];
   const tabs = allTabs.filter((t) => t.show);
+  const readOnly = snapshotMode && !online;
   const activeTab: Tab = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id || 'account');
 
   return (
@@ -621,7 +697,9 @@ export default function App() {
       {(!online || fromCache) && role === 'pharmacy' && (
         <div className="auth-error" role="alert">
           {!online
-            ? 'مفيش اتصال دلوقتي — اللي ظاهر آخر بيانات وصلت، والإجراءات مقفولة لحد ما النت يرجع عشان مفيش حاجة تتحفظ وهميًا.'
+            ? snapshotMode
+              ? `مفيش اتصال دلوقتي — ده ملخص آخر مرة فتحت فيها أونلاين${snapshotSavedAt ? ` (${new Date(snapshotSavedAt).toLocaleString('ar-EG')})` : ''}، للعرض بس والإجراءات مقفولة لحد ما النت يرجع. الشات والروشتات مش محفوظة أوفلاين.`
+              : 'مفيش اتصال دلوقتي — اللي ظاهر آخر بيانات وصلت، والإجراءات مقفولة لحد ما النت يرجع عشان مفيش حاجة تتحفظ وهميًا.'
             : 'البيانات الظاهرة ممكن تكون قديمة (لسه ما اتزامنتش مع السحابة) — استنى لحظة قبل أي قرار.'}
           {lastSyncAt > 0 && <> آخر مزامنة ناجحة: {new Date(lastSyncAt).toLocaleTimeString('ar-EG')}.</>}
         </div>
@@ -649,9 +727,9 @@ export default function App() {
       </nav>
 
       <main className="content">
-        {activeTab === 'orders' && <Orders orders={orders} items={items} pharmacyId={pharmacyId} staffRole={staffRole} openState={openState} openStateKnown={openStateKnown} setOpenState={(v: OperatingStatus) => void updateOpenState(v)} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
+        {activeTab === 'orders' && <Orders orders={orders} items={items} pharmacyId={pharmacyId} staffRole={staffRole} readOnly={readOnly} openState={openState} openStateKnown={openStateKnown} setOpenState={(v: OperatingStatus) => void updateOpenState(v)} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
         {activeTab === 'messages' && <Messages threads={threads} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} />}
-        {activeTab === 'inventory' && <Inventory items={items} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} pricesUploaded={pricesUploaded} />}
+        {activeTab === 'inventory' && <Inventory items={items} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} pricesUploaded={pricesUploaded} readOnly={readOnly} />}
         {activeTab === 'discount' && <Discounts discounts={discounts} pharmacyId={pharmacyId} pharmacyName={pharmacyName} staffRole={staffRole} toast={toast} />}
         {activeTab === 'reports' && <Reports orders={orders} items={items} />}
         {activeTab === 'account' && (
@@ -1036,11 +1114,11 @@ function ReasonSheet({ kind, order, busy, onClose, onConfirm }: {
   );
 }
 
-function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, toast, goMessages, pharmacyId, staffRole }: {
-  orders: Order[]; items: Item[]; pharmacyId?: string; staffRole: string;
+function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, toast, goMessages, pharmacyId, staffRole, readOnly }: {
+  orders: Order[]; items: Item[]; pharmacyId?: string; staffRole: string; readOnly?: boolean;
   openState: string; openStateKnown: boolean; setOpenState: (s: 'open'|'busy'|'closed') => void; prep: number; toast: (m: string) => void; goMessages: () => void;
 }) {
-  const total = (o: Order) => o.lines.reduce((a, l) => a + l.price * l.qty, 0);
+  const total = (o: Order) => o.total ?? o.lines.reduce((a, l) => a + l.price * l.qty, 0);
   const [busyOrderId, setBusyOrderId] = useState('');
   // Per-order, per-line decisions: available / unavailable / alternative.
   const [choices, setChoices] = useState<Record<string, Record<number, LineChoice>>>({});
@@ -1126,7 +1204,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
         <h3>حالة التشغيل دلوقتي</h3><p className="muted">دي اللي العميل شايفها قبل ما يطلب، فتوقعاته تبقى صح من الأول.</p>
         <div className="op-options">
           {([['open','مفتوحة','بيستقبل طلبات عادي'],['busy','مشغولة','وقت تجهيز أطول باين للعميل'],['closed','مغلقة مؤقتًا','مخفية/مقفولة عند العميل']] as const).map(([v,l,d]) => (
-            <button key={v} disabled={(!openStateKnown && !!pharmacyId) || !can(staffRole, 'manageOperating')} className={openStateKnown && openState === v ? 'active' : ''} onClick={() => setOpenState(v)}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
+            <button key={v} disabled={readOnly || (!openStateKnown && !!pharmacyId) || !can(staffRole, 'manageOperating')} className={openStateKnown && openState === v ? 'active' : ''} onClick={() => setOpenState(v)}><UnslopIcon name={v === 'open' ? 'check' : v === 'busy' ? 'activity' : 'lock'} size={18} /><b>{l}</b><small>{d}</small></button>
           ))}
         </div>
         <p className="muted">وقت التجهيز المعلن: {prep} دقيقة</p>
@@ -1163,7 +1241,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                     <>
                       <div className="line-decisions" role="group" aria-label={`حالة ${l.name}`}>
                         {([['available', 'متوفر'], ['unavailable', 'غير متوفر'], ['alternative', 'اقتراح بديل']] as const).map(([v, label]) => (
-                          <button key={v} type="button" disabled={busy}
+                          <button key={v} type="button" disabled={busy || readOnly}
                             className={choice.availability === v ? 'active' : ''}
                             onClick={() => setChoice(o, idx, v === 'alternative'
                               ? { ...choice, availability: 'alternative' }
@@ -1202,14 +1280,14 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                         <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
                           <label>سعر الوحدة (ج.م)
                             <input type="number" min="0" step="0.5" inputMode="decimal"
-                              disabled={busy || avail === 'unavailable'}
+                              disabled={busy || readOnly || avail === 'unavailable'}
                               value={customPrices[o.id]?.[line.customId] || ''}
                               onChange={(e) => setCustomPrices((prev) => ({
                                 ...prev, [o.id]: { ...(prev[o.id] || {}), [line.customId]: e.target.value },
                               }))}
                               placeholder="حط السعر" style={{ marginInlineStart: 6, width: 110 }} />
                           </label>
-                          <button type="button" disabled={busy}
+                          <button type="button" disabled={busy || readOnly}
                             className={avail === 'unavailable' ? 'danger-btn' : ''}
                             onClick={() => setCustomAvail((prev) => ({
                               ...prev,
@@ -1236,7 +1314,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                   {pay.amountConfirmed != null ? ` — ${egp(pay.amountConfirmed)}` : ''}
                   {accepted && pay.status !== 'receipt_confirmed' && can(staffRole, 'confirmPaymentReceipt') && (
                     <button
-                      type="button" disabled={busy} style={{ marginInlineStart: 10 }}
+                      type="button" disabled={busy || readOnly} style={{ marginInlineStart: 10 }}
                       onClick={() => {
                         if (!window.confirm(pay.method === 'cash'
                           ? `تأكيد استلام ${egp(o.total ?? total(o))} كاش من العميل؟`
@@ -1262,20 +1340,20 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
                 {o.delivery?.cashDue != null ? <> · كاش مطلوب تحصيله: {egp(o.delivery.cashDue)}</> : null}</p>}
             <div className="row wrap">
               {canDecideLines(o.status) && can(staffRole, 'decideOrders') && <>
-                <button className="primary" disabled={busy} onClick={() => accept(o)}>
+                <button className="primary" disabled={busy || readOnly} onClick={() => accept(o)}>
                   {busy ? 'بيتنفذ…' : partial ? 'إرسال القرار للعميل' : 'قبول وخصم من المخزون'}</button>
-                <button className="danger-btn" disabled={busy}
+                <button className="danger-btn" disabled={busy || readOnly}
                   onClick={() => setReasonSheet({ kind: 'reject', order: o })}>رفض بسبب</button>
               </>}
               {o.status === 'awaiting_customer' && can(staffRole, 'decideOrders') &&
-                <button className="danger-btn" disabled={busy}
+                <button className="danger-btn" disabled={busy || readOnly}
                   onClick={() => setReasonSheet({ kind: 'cancel', order: o })}>إلغاء الطلب بسبب</button>}
-              {o.status === 'accepted' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
-              {o.status === 'preparing' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
-              {arrivedButtonEnabled && o.status === 'delivery' && o.delivery?.stage === 'picked_up' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'arrived')}>المندوب وصل</button>}
-              {o.status === 'delivery' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
+              {o.status === 'accepted' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'preparing')}>ابدأ التجهيز</button>}
+              {o.status === 'preparing' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'delivery')}>طلع للتوصيل</button>}
+              {arrivedButtonEnabled && o.status === 'delivery' && o.delivery?.stage === 'picked_up' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'arrived')}>المندوب وصل</button>}
+              {o.status === 'delivery' && can(staffRole, 'progressOrders') && <button className="primary" disabled={busy || readOnly} onClick={() => progress(o, 'delivered')}>اتسلم</button>}
               {canReturn(o.status) && can(staffRole, 'decideOrders') &&
-                <button className="danger-btn" disabled={busy}
+                <button className="danger-btn" disabled={busy || readOnly}
                   onClick={() => setReasonSheet({ kind: 'return', order: o })}>مرتجع / العميل لم يستلم</button>}
               <button onClick={goMessages}>الشات والروشتة</button>
               {o.status === 'delivered' && <button disabled title="إعادة الطلب من حساب العميل">إعادة طلب — من حساب العميل</button>}
@@ -1523,17 +1601,17 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
   );
 }
 
-function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded }: {
+function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded, readOnly }: {
   items: Item[]; pharmacyId?: string; staffRole: string; toast: (m: string) => void;
-  pricesUploaded: boolean;
+  pricesUploaded: boolean; readOnly?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [sheet, setSheet] = useState('');
   const [preview, setPreview] = useState<Array<{ name: string; ingredient: string; price: number; qty: number; medId?: string }> | null>(null);
   const [applying, setApplying] = useState(false);
   const [busyItem, setBusyItem] = useState('');
-  const canEditPrices = can(staffRole, 'editInventoryPrices');
-  const canEditClinical = can(staffRole, 'editInventoryClinical');
+  const canEditPrices = can(staffRole, 'editInventoryPrices') && !readOnly;
+  const canEditClinical = can(staffRole, 'editInventoryClinical') && !readOnly;
   const shown = items.filter((i) => `${i.name} ${i.ingredient} ${i.barcode}`.includes(query.trim()));
   const alternativeFor = (item: Item) => items.find((i) => i.id !== item.id && i.ingredient === item.ingredient && i.qty > 0);
 
