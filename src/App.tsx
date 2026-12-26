@@ -36,6 +36,8 @@ import {
   PROMO_MAX_PCT, type DiscountView, type JoinReqView,
 } from './pharmacyOps';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
+import AccountingPanel from './AccountingPanel.tsx';
+import { accountingEnabled } from './accounting.ts';
 import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, shouldFallbackToRedirect } from './authErrors';
 
 /*
@@ -58,6 +60,8 @@ type OrderStatus = UiOrderStatus;
 interface Item {
   id: string; name: string; ingredient: string; price: number; qty: number;
   barcode: string; rxOnly: boolean; lowAt: number;
+  costPrice?: number | null; batchNo?: string | null;
+  expiryDate?: string | null; reorderPoint?: number;
 }
 interface OrderLine {
   itemId: string; name: string; qty: number; price: number;
@@ -380,7 +384,10 @@ export default function App() {
       maybeRepairUnitRulesMirror();
       const inv: any = snap.data()?.inventories || {};
       const list: Item[] = Object.entries(inv).map(([medId, v]: any) => ({ id: medId, name: v.medName || medId, ingredient: v.ingredient || '', price: Number(v.boxPrice || v.price || 0),
-        qty: Number(v.warehouseBoxes ?? v.qty ?? 0), barcode: v.barcode || '', rxOnly: !!v.rxOnly, lowAt: Number(v.minShelfBoxes ?? 3) }));
+        qty: Number(v.warehouseBoxes ?? v.qty ?? 0), barcode: v.barcode || '', rxOnly: !!v.rxOnly, lowAt: Number(v.minShelfBoxes ?? 3),
+        costPrice: typeof v.costPrice === 'number' ? v.costPrice : null,
+        batchNo: v.batchNo || null, expiryDate: v.expiryDate || null,
+        reorderPoint: Number(v.reorderPoint || 0) }));
       // Empty/missing inventory clears the list: stale items/prices from
       // an earlier snapshot must not keep selling.
       setItems(list);
@@ -595,7 +602,7 @@ export default function App() {
         {activeTab === 'messages' && <Messages threads={threads} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} />}
         {activeTab === 'inventory' && <Inventory items={items} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} pricesUploaded={pricesUploaded} />}
         {activeTab === 'discount' && <Discounts discounts={discounts} pharmacyId={pharmacyId} pharmacyName={pharmacyName} staffRole={staffRole} toast={toast} />}
-        {activeTab === 'reports' && <Reports orders={orders} items={items} />}
+        {activeTab === 'reports' && <Reports orders={orders} items={items} pharmacyId={pharmacyId} toast={toast} />}
         {activeTab === 'account' && (
           <Account
             staffRole={staffRole} prep={prep} setPrep={setPrep} savePrep={() => void savePrep()}
@@ -1499,6 +1506,11 @@ function Inventory({ items, pharmacyId, staffRole, toast, pricesUploaded }: {
                 </span></div>
               <p className="muted">{item.ingredient} · باركود {item.barcode || '—'}{item.rxOnly ? ' · لا يُصرف إلا بروشتة + بطاقة' : ''}</p>
               <p><strong>{pricesUploaded ? egp(item.price) : 'سعر الصيدلية عند القبول'}</strong></p>
+              {accountingEnabled() && (
+                <p className="muted">تكلفة العلبة {item.costPrice != null ? egp(item.costPrice) : 'غير مسجلة'}
+                  {' '}· تشغيلة {item.batchNo || '—'} · انتهاء {item.expiryDate || '—'}
+                  {' '}· حد إعادة الطلب {item.reorderPoint || '—'}</p>
+              )}
               {unavailable && alt && <p className="pill">البديل بنفس المادة: {alt.name} — {egp(alt.price)} ومتوفر {alt.qty}</p>}
               <div className="row wrap">
                 <button disabled title="إضافة لعربة العميل بتتم من تطبيق العميل">إضافة لعربة العميل — من تطبيق العميل</button>
@@ -1612,7 +1624,7 @@ function Discounts({ discounts, pharmacyId, pharmacyName, staffRole, toast }: {
   );
 }
 
-function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
+function Reports({ orders, items, pharmacyId, toast }: { orders: Order[]; items: Item[]; pharmacyId?: string; toast: (m: string) => void }) {
   const delivered = orders.filter((o) => o.status === 'delivered');
   const sales = delivered.reduce((a, o) => a + o.lines.reduce((x, l) => x + l.price * l.qty, 0), 0);
   const ratings = orders.filter((o) => o.rating).map((o) => o.rating!);
@@ -1650,6 +1662,9 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
           <li>أصناف خلصانة: {items.filter((i) => i.qty <= 0).map((i) => i.name).join('، ') || 'مفيش'}</li>
         </ul>
       </article>
+      {accountingEnabled() && (
+        <AccountingPanel items={items} pharmacyId={pharmacyId} toast={toast} />
+      )}
     </section>
   );
 }
