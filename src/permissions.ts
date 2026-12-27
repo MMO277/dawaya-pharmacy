@@ -11,7 +11,10 @@
  *
  * Roles (canonical, as resolved by roleResolution.ts):
  *   pharmacy_owner    full pharmacy operations, incl. payment account
- *                     settings and pharmacy-system linking keys
+ *                     settings, pharmacy-system linking keys and the
+ *                     «فريق العمل» team section (assign/suspend/remove
+ *                     staff roles by Dawaya code — owner only, the
+ *                     manager never manages the team)
  *   pharmacy_manager  day-to-day management: orders, prices/inventory,
  *                     discounts, operating state, delivery fee, payment
  *                     receipt confirmation and payment account settings
@@ -58,6 +61,7 @@ export type Permission =
   | 'viewCostPrices'
   | 'managePaymentSettings'
   | 'manageLinking'
+  | 'manageTeam'
   | 'platformAdmin';
 
 const MATRIX: Record<string, readonly Permission[]> = {
@@ -67,6 +71,7 @@ const MATRIX: Record<string, readonly Permission[]> = {
     'viewInventory', 'editInventoryPrices', 'editInventoryClinical',
     'manageDiscounts', 'manageOperating', 'manageDeliveryFee',
     'viewReports', 'managePaymentSettings', 'manageLinking', 'viewCostPrices',
+    'manageTeam',
   ],
   pharmacy_manager: [
     'viewOrders', 'decideOrders', 'progressOrders', 'reportFailedDelivery', 'assignCourier',

@@ -397,3 +397,30 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
   .payment-proof-actions{grid-template-columns:1fr}
   .payment-proof-actions .primary{grid-column:auto}
 }
+
+/* «فريق العمل» (2026-12-27): owner-only team section, calm one-colour
+   cards matching the approved shape and the existing dark app style. */
+.team-card-title{display:flex;align-items:center;gap:8px;margin:0}
+.team-error{max-width:none;margin:12px 0}
+.team-code-row{align-items:end}
+.team-code-label{margin:0;min-width:min(260px,100%)}
+.team-code-input{text-align:left;letter-spacing:.04em;font-weight:700}
+.team-lookup-btn{min-height:44px;font-weight:800;padding-inline:22px}
+.team-person{border:1px solid rgba(19,136,102,.45);background:rgba(19,136,102,.1);border-radius:14px;padding:14px;margin-top:14px;display:grid;gap:8px}
+.team-person .muted{margin:0}
+.team-person label{margin:0}
+.team-assign-btn{min-height:44px;font-weight:800;width:100%}
+.team-code{font-weight:800;color:#7ef0d4;letter-spacing:.03em;overflow-wrap:anywhere}
+.team-role-guide{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:8px}
+.team-role-guide li{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(255,255,255,.12);background:#0d1f38;border-radius:14px;padding:12px 14px}
+.team-role-guide span{color:#a9c3d4}
+.team-members{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:10px}
+.team-member{border:1px solid rgba(255,255,255,.12);background:#0d1f38;border-radius:14px;padding:14px;display:grid;gap:8px}
+.team-member-meta{gap:6px}
+.team-member-meta .pill{margin:0}
+.team-member-actions{gap:8px}
+.team-member-actions button{min-height:44px;font-weight:700;flex:1;min-width:104px}
+@media(max-width:760px){
+  .team-lookup-btn{width:100%}
+  .bottom-nav button{font-size:10.5px;padding-inline:1px}
+}
