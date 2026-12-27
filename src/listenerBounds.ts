@@ -21,10 +21,12 @@
  *            bound applies automatically once the index exists.
  *
  * Privacy: these bounds never widen a scope. Owner/admin get no
- * whole-collection order/Rx listener at all: the order document carries the
- * private chat and the Rx thread carries messages + the prescription image,
- * and Firestore rules deny admin reads of both. An admin who is also a
- * patient or bound to a pharmacy still gets exactly those scoped listeners.
+ * whole-collection order/Rx/order-chat listener at all: order chat lives
+ * in commerceOrderChats (never on the courier-readable order document)
+ * and the Rx thread carries messages + the prescription image, and
+ * Firestore rules deny admin/courier reads of both. An admin who is also
+ * a patient or bound to a pharmacy still gets exactly those scoped
+ * listeners.
  */
 
 export const ORDER_ACTIVE_LISTENER_LIMIT = 200;
