@@ -50,6 +50,10 @@ import {
   registerBiometricFallbackHandler,
 } from './biometricLock';
 import { clearOfflineSnapshot, loadOfflineSnapshot, saveOfflineSnapshot } from './offlineSnapshot';
+import {
+  ORDER_CHAT_COLLECTION, orderChatViewMessages, planOrderChatReply,
+  stripLegacyOrderChatFields,
+} from './orderChat.ts';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -57,10 +61,14 @@ import { clearOfflineSnapshot, loadOfflineSnapshot, saveOfflineSnapshot } from '
  * الدور بييجي من claims أو roles/{uid} أو commerceStaffRoles/{email} بس (P0-2).
  * commerceConfig/global مش مصدر صلاحيات لأنه مقروء لأي مستخدم مسجل.
  * الطلبات/الروشتات/المخزون مربوطة Firestore بنفس مجموعات دوايا الأساسي:
- * commerceOrders, commerceRxThreads, commercePharmacyPrivate/{pharmacyId}.inventories
+ * commerceOrders, commerceOrderChats, commerceRxThreads,
+ * commercePharmacyPrivate/{pharmacyId}.inventories
+ * شات الطلب في commerceOrderChats/{orderId} بس، عمره ما بييجي من مستند
+ * الطلب (المندوب بيقرأ الطلب كله للتوصيل): أي chat قديم على الطلب بيتمسح
+ * من النسخة اللي في الذاكرة قبل ما يوصل لأي شاشة (orderChat.ts).
  * العزل: الصيدلية تقرأ pharmacyId بتاعها بس. صاحب المنصة مالوش listener على
- * كل الطلبات/الروشتات: مستند الطلب فيه الشات الخاص والروشتة فيها الرسائل
- * وصورة الروشتة، والقواعد بتمنع الأدمن من قراءتهم، فالتطبيق ما بيطلبهمش أصلًا.
+ * الطلبات/شات الطلب/الروشتات، والقواعد بتمنع الأدمن والمندوب من قراءة
+ * الشات، فالتطبيق ما بيطلبوش أصلًا من غير ربط صيدلية.
  * الليسنرز محدودة: النشط كله + نافذة آخر ١٨٠ يوم، بسقوف عددية (listenerBounds).
  */
 
@@ -92,6 +100,10 @@ interface Order {
   rejectionReason?: string; returnReason?: string; deducted?: boolean;
   rating?: number; discount?: string;
   payment?: OrderPayment; total?: number; remoteStatus?: string;
+  // Patient uid from the order document: only used to bind a legacy
+  // order's first commerceOrderChats document on reply. Never rendered,
+  // never in the offline snapshot (allowlist summary drops it).
+  patientUid?: string;
   // Fake-order policy data layer (contacts / cancelledBy / not-received /
   // courier / customer standing), read from the server-stamped document.
   // Data only for now: no screen renders it until a before/after design
@@ -104,7 +116,9 @@ interface Order {
   delivery?: DeliverySyncFields;
 }
 interface Msg { from: 'customer' | 'pharmacy' | 'admin'; text: string; time: string; rx?: boolean }
-interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; quotedTotalEgp?: number; rxImage: string; messages: Msg[] }
+interface Thread { id: string; customer: string; orderId: string; unread: number; rx?: boolean; status: string; quotedTotalEgp?: number; rxImage: string; messages: Msg[];
+  // 'order' = commerceOrderChats/{orderId}; 'rx' = commerceRxThreads.
+  kind: 'rx' | 'order'; patientUid?: string; updatedAtMs: number }
 type Discount = DiscountView;
 type JoinReq = JoinReqView;
 
@@ -168,6 +182,7 @@ export default function App() {
   const [items, setItems] = useState<Item[]>(seedItems);
   const [orders, setOrders] = useState<Order[]>(seedOrders);
   const [threads, setThreads] = useState<Thread[]>(seedThreads);
+  const [orderChats, setOrderChats] = useState<Thread[]>([]);
   const [discounts, setDiscounts] = useState<Discount[]>([]);
   const [joins, setJoins] = useState<JoinReq[]>([]);
   const [openState, setOpenState] = useState<OperatingStatus>('closed');
@@ -234,7 +249,7 @@ export default function App() {
     }
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
-      if (!u) { setAuthLoading(false); setRole('guest'); setPharmacyId(''); setStaffRole(''); return; }
+      if (!u) { setAuthLoading(false); setRole('guest'); setPharmacyId(''); setStaffRole(''); setThreads([]); setOrderChats([]); return; }
       try {
         const email = (u.email || '').trim().toLowerCase();
         const token = await u.getIdTokenResult(true).catch(() => u.getIdTokenResult().catch(() => null));
@@ -288,6 +303,7 @@ export default function App() {
               id: i.sku, name: i.sku, ingredient: '', price: 0, qty: i.qty,
               barcode: '', rxOnly: false, lowAt: 3,
             })));
+            setThreads([]); setOrderChats([]);
             setRole('pharmacy'); setTab('orders');
           } else {
             setStaffRole(r); setPharmacyId(''); setRole('applicant');
@@ -313,7 +329,7 @@ export default function App() {
     if (snapshotModeRef.current && isOffline()) return;
     // Identity/tenant changed: never show the previous pharmacy's (or a
     // downgraded role's) data while new listeners load.
-    setItems([]); setOrders([]); setThreads([]); setDiscounts([]);
+    setItems([]); setOrders([]); setThreads([]); setOrderChats([]); setDiscounts([]);
     setOpenStateKnown(false); setPharmacyName(''); setDeliveryFee(null);
     setFromCache(false);
     if (!user || (role !== 'pharmacy' && role !== 'owner')) { setJoins([]); return; }
@@ -343,7 +359,7 @@ export default function App() {
       createdAtMs: Number(d.createdAt || d.updatedAt || 0), rating: d.rating?.stars,
       rejectionReason: d.rejectionReason || policy.cancelledBy.reason || '', returnReason: d.returnReason || '', deducted: d.deducted === true,
       payment: orderPaymentOf(d), total: typeof d.total === 'number' ? d.total : undefined,
-      policy, delivery: readDeliverySync(d),
+      policy, delivery: readDeliverySync(d), patientUid: String(d.patientUid || d.uid || ''),
       remoteStatus: String(d.status || '') }); };
     // Staleness is per-listener: the banner shows while ANY listener is
     // still cache-only, and clears only when every listener has a
@@ -384,11 +400,33 @@ export default function App() {
         unionListenerDocs(rxSets.values())
           .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
           .map((d: any) => ({ id: d.id, customer: d.patientName || 'عميل دوايا', orderId: d.id,
+            kind: 'rx' as const, updatedAtMs: Number(d.updatedAt || d.createdAt || 0),
             unread: rxUnreadCount(d), rx: true, status: String(d.status || ''),
             quotedTotalEgp: typeof d.quotedTotalEgp === 'number' && d.quotedTotalEgp > 0 ? d.quotedTotalEgp : undefined,
             rxImage: typeof d.prescriptionImageUrl === 'string' && d.prescriptionImageUrl.startsWith('data:image/')
               ? d.prescriptionImageUrl : '',
             messages: (d.messages || []).map((m: any) => ({ from: m.sender === 'pharmacist' ? 'pharmacy' : 'customer', text: m.text || '', time: m.time || '' })) }))
+      );
+      // Order chat: commerceOrderChats only, scoped to this pharmacy.
+      // The chat document carries no patient name (identity fields only),
+      // so the customer label is joined from the order list at render;
+      // a document that is not this pharmacy's never renders (fail
+      // closed in orderChatViewMessages). No read stamp exists in the
+      // rules shape for order chat, so unread stays 0 rather than
+      // inventing local persistence of private content.
+      const chatSets = new Map<string, Map<string, any>>();
+      const publishOrderChats = () => setOrderChats(
+        unionListenerDocs(chatSets.values())
+          .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+          .flatMap((d: any): Thread[] => {
+            const messages = orderChatViewMessages(d, pharmacyId);
+            // Purged (24h) chat documents stay out of the list entirely.
+            if (!messages || messages.length === 0) return [];
+            return [{ id: `order:${d.id}`, customer: 'عميل دوايا', orderId: String(d.orderId || d.id),
+              kind: 'order', patientUid: String(d.patientUid || ''),
+              updatedAtMs: Number(d.updatedAt || d.createdAt || 0),
+              unread: 0, rx: false, status: '', rxImage: '', messages }];
+          })
       );
       const attach = (
         key: string, qRef: any, sets: Map<string, Map<string, any>>,
@@ -399,7 +437,11 @@ export default function App() {
           if (listenersDisposed) return;
           noteSnapshot(key, snap);
           const set = new Map<string, any>();
-          snap.docs.forEach((x: any) => set.set(x.id, { id: x.id, ...x.data() }));
+          snap.docs.forEach((x: any) => set.set(x.id, key.startsWith('orders:')
+            // Legacy embedded chat never enters memory/screens/snapshot:
+            // order chat is read from commerceOrderChats only.
+            ? stripLegacyOrderChatFields({ id: x.id, ...x.data() })
+            : { id: x.id, ...x.data() }));
           sets.set(key, set);
           publish();
         }, (e: any) => {
@@ -429,6 +471,16 @@ export default function App() {
         rxSets, publishRx,
         () => query(collection(db, 'commerceRxThreads'), where('pharmacyId', '==', pharmacyId),
           limit(RX_ACTIVE_LISTENER_LIMIT + RX_RECENT_LISTENER_LIMIT)));
+      // Recent-window only: chat content is purged 24h after the last
+      // message, so an active-status listener would only re-read empty
+      // documents. Same bound + missing-index fallback as orders/Rx;
+      // employee sessions get the same read (view-only, rules-enforced).
+      attach('order-chats:recent',
+        query(collection(db, ORDER_CHAT_COLLECTION), where('pharmacyId', '==', pharmacyId),
+          where('updatedAt', '>=', cutoff), orderBy('updatedAt', 'desc'), limit(ORDER_RECENT_LISTENER_LIMIT)),
+        chatSets, publishOrderChats,
+        () => query(collection(db, ORDER_CHAT_COLLECTION), where('pharmacyId', '==', pharmacyId),
+          limit(ORDER_RECENT_LISTENER_LIMIT)));
     }
     const unsubOrders = () => { listenersDisposed = true; listenerUnsubs.forEach((u) => { try { u(); } catch { /* ignore */ } }); };
     const unsubRx = () => {};
@@ -568,7 +620,15 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [user, role, pharmacyId, staffRole, online, fromCache, snapshotMode, lastSyncAt, openState, orders, items]);
 
-  const unread = threads.reduce((a, t) => a + t.unread, 0);
+  // One messages list, same UI: Rx threads + order chats, newest first.
+  // Order-chat customer labels join from the order list (the chat
+  // document itself carries identity fields only, no name).
+  const allThreads = [...threads, ...orderChats.map((t) => ({
+    ...t,
+    customer: orders.find((o) => o.id === t.orderId)?.customer || t.customer,
+    patientUid: t.patientUid || orders.find((o) => o.id === t.orderId)?.patientUid || '',
+  }))].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  const unread = allThreads.reduce((a, t) => a + t.unread, 0);
   const lowItems = items.filter((i) => i.qty <= i.lowAt);
   const toast = (m: string) => { setNotice(m); setTimeout(() => setNotice(''), 4200); };
   // Cloud-first: the UI flips only after Firestore confirms, and a failure
@@ -640,7 +700,7 @@ export default function App() {
       toast('الخروج ما تمش، وجلستك لسه شغالة. جرّب تاني. ' + String(e?.code || e?.message || ''));
       return;
     }
-    setItems([]); setOrders([]); setThreads([]); setDiscounts([]); setJoins([]);
+    setItems([]); setOrders([]); setThreads([]); setOrderChats([]); setDiscounts([]); setJoins([]);
     setOpenState('closed'); setOpenStateKnown(false); openStateChangedAt.current = 0;
     setStaffRole(''); setDeliveryFee(null); setFromCache(false); setLastSyncAt(0);
     setPharmacyId(''); setPharmacyName('');
@@ -733,7 +793,7 @@ export default function App() {
 
       <main className="content">
         {activeTab === 'orders' && <Orders orders={orders} items={items} pharmacyId={pharmacyId} staffRole={staffRole} readOnly={readOnly} openState={openState} openStateKnown={openStateKnown} setOpenState={(v: OperatingStatus) => void updateOpenState(v)} prep={prep} toast={toast} goMessages={() => setTab('messages')} />}
-        {activeTab === 'messages' && <Messages threads={threads} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} />}
+        {activeTab === 'messages' && <Messages threads={allThreads} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} />}
         {activeTab === 'inventory' && <Inventory items={items} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} pricesUploaded={pricesUploaded} readOnly={readOnly} />}
         {activeTab === 'discount' && <Discounts discounts={discounts} pharmacyId={pharmacyId} pharmacyName={pharmacyName} staffRole={staffRole} toast={toast} />}
         {activeTab === 'reports' && <Reports orders={orders} items={items} />}
@@ -1614,11 +1674,14 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
   const thread = threads.find((t) => t.id === active) || threads[0];
   const shown = threads.filter((t) => filter === 'all' || (filter === 'unread' && t.unread) || (filter === 'rx' && t.rx));
 
-  // Real Firestore reply: transaction appends to
-  // commerceRxThreads/{id}.messages (append-only, pharmacy binding and
-  // anti-spam interval checked against the cloud copy in planRxReply).
-  // Success is claimed only after the transaction commits; the listener
-  // brings the confirmed message back.
+  // Real Firestore reply: transaction appends one message to the
+  // thread's own document — commerceRxThreads/{id} for Rx, or
+  // commerceOrderChats/{orderId} for order chat (never the order
+  // document; append-only, pharmacy binding and anti-spam interval
+  // checked against the cloud copy in the planners). Employee is
+  // view-only: canSend gates the UI and planOrderChatReply re-checks
+  // the role before any write. Success is claimed only after the
+  // transaction commits; the listener brings the confirmed message back.
   const send = async (value = text) => {
     if (sending || quoting || !thread) return;
     if (!canSend) { toast('إرسال الرسائل للمالك/المدير/الصيدلي بس.'); return; }
@@ -1631,6 +1694,28 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
       const messageId = `m-${now}-${[...crypto.getRandomValues(new Uint8Array(3))]
         .map((b) => b.toString(36).padStart(2, '0')).join('')}`;
       await runTransaction(db, async (tx) => {
+        if (thread.kind === 'order') {
+          const ref = doc(db, ORDER_CHAT_COLLECTION, thread.orderId);
+          const snap = await tx.get(ref);
+          const plan = planOrderChatReply({
+            chatDoc: snap.exists() ? { id: snap.id, ...snap.data() } : null,
+            orderId: thread.orderId,
+            patientUid: thread.patientUid || '',
+            expectedPharmacyId: pharmacyId || '',
+            staffRole,
+            text: value,
+            now,
+            messageId,
+          });
+          if (plan.kind === 'create') {
+            const { kind: _kind, ...createDoc } = plan;
+            tx.set(ref, createDoc);
+          } else {
+            const { kind: _kind, ...updateDoc } = plan;
+            tx.update(ref, updateDoc);
+          }
+          return;
+        }
         const ref = doc(db, 'commerceRxThreads', thread.id);
         const snap = await tx.get(ref);
         const plan = planRxReply({
@@ -1646,11 +1731,13 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
       toast('اتبعتت الرسالة للعميل.');
     } catch (e: any) {
       const code = String(e?.message || e?.code || '');
-      toast(code === 'rx-too-fast'
+      toast(code === 'rx-too-fast' || code === 'order-chat-too-fast'
         ? 'استنى ثواني بين كل رسالة، ده حد ضد السبام — والرسالة ما اتبعتتش.'
-        : code === 'rx-other-pharmacy'
+        : code === 'rx-other-pharmacy' || code === 'order-chat-other-pharmacy'
           ? 'المحادثة دي مش بتاعة صيدليتك، والرسالة ما اتبعتتش.'
-          : code === 'rx-thread-full'
+          : code === 'order-chat-view-only'
+            ? 'إرسال الرسائل للمالك/المدير/الصيدلي بس، ودورك مشاهدة فقط.'
+            : code === 'rx-thread-full' || code === 'order-chat-full'
             ? 'المحادثة وصلت حد الرسائل، والرسالة ما اتبعتتش.'
             : 'تعذر إرسال الرسالة، وما اتبعتتش. ' + String(e?.code || e?.message || ''));
     } finally {
@@ -1727,7 +1814,7 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
     // Counter employees may view, but only owner/manager/pharmacist
     // viewing marks the thread read for the whole pharmacy.
     if (!can(staffRole, 'markChatRead')) return;
-    if (!t.unread || isOffline()) return;
+    if (t.kind !== 'rx' || !t.unread || isOffline()) return;
     try {
       await updateDoc(doc(db, 'commerceRxThreads', t.id), { pharmacistReadAt: Date.now() });
     } catch {
@@ -1738,7 +1825,7 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
   return (
     <section>
       <h2>الرسائل والروشتات</h2>
-      <p className="muted">كل محادثة روشتة خاصة بين العميل وصيدليته بس، ومحدش تاني يشوفها — ولا صيدلية تانية ولا الإدارة. شات الطلب نفسه بيتم من تطبيق العميل ولسه مش ظاهر هنا. محتوى المحادثة وصورة الروشتة بيتحذفوا من السيرفر بعد 24 ساعة من آخر رسالة، وبيفضل سجل التسعيرة والأصناف بس.</p>
+      <p className="muted">كل محادثة خاصة بين العميل وصيدليته بس، ومحدش تاني يشوفها — ولا صيدلية تانية ولا الإدارة ولا المندوب. شات الطلب محفوظ في مستند لوحده بعيد عن مستند الطلب اللي المندوب بيقراه للتوصيل. محتوى المحادثة وصورة الروشتة بيتحذفوا من السيرفر بعد 24 ساعة من آخر رسالة، وبيفضل سجل التسعيرة والأصناف بس.</p>
       {!canSend && <p className="pill warn">دورك الحالي يقدر يشوف المحادثات بس، والإرسال للمالك/المدير/الصيدلي.</p>}
       <div className="row wrap">
         {[['all', 'الكل'], ['unread', 'غير مقروء'], ['rx', 'روشتات']].map(([v, l]) =>
@@ -1749,7 +1836,7 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
           {shown.map((t) => (
             <button key={t.id} className={`thread ${thread?.id === t.id ? 'active' : ''}`}
               onClick={() => void openThread(t)}>
-              <strong>{t.customer}</strong><small>{t.orderId} · روشتة · {RX_STATUS_LABEL[t.status] || 'محادثة روشتة'}{t.quotedTotalEgp ? ` · ${egp(t.quotedTotalEgp)}` : ''}</small>
+              <strong>{t.customer}</strong><small>{t.orderId} · {t.kind === 'order' ? 'شات طلب' : <>روشتة · {RX_STATUS_LABEL[t.status] || 'محادثة روشتة'}{t.quotedTotalEgp ? ` · ${egp(t.quotedTotalEgp)}` : ''}</>}</small>
               <span>{t.messages[t.messages.length - 1]?.text}</span>{!!t.unread && <em>{t.unread}</em>}
             </button>
           ))}
@@ -1757,9 +1844,11 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
         {thread && (
           <article className="card chat">
             <h3>{thread.customer} — {thread.orderId}</h3>
-            <p className="pill">{RX_STATUS_LABEL[thread.status] || 'محادثة روشتة'}
-              {thread.quotedTotalEgp ? ` · التسعيرة المرسلة: ${egp(thread.quotedTotalEgp)}` : ''}</p>
-            <div className="rx-box">
+            {thread.kind === 'order'
+              ? <p className="pill">شات الطلب — خاص بين العميل وصيدليتك، والمندوب ما يشوفوش</p>
+              : <p className="pill">{RX_STATUS_LABEL[thread.status] || 'محادثة روشتة'}
+                {thread.quotedTotalEgp ? ` · التسعيرة المرسلة: ${egp(thread.quotedTotalEgp)}` : ''}</p>}
+            {thread.kind === 'rx' && <div className="rx-box">
               {thread.rxImage
                 ? <img className="rx-img" src={thread.rxImage} alt="صورة الروشتة اللي رفعها العميل" />
                 : <div className="rx-img">صورة الروشتة مش مرفقة في المحادثة دي</div>}
@@ -1768,11 +1857,11 @@ function Messages({ threads, pharmacyId, staffRole, toast }: {
                 <button className="primary" disabled title="التحقق من الروشتة والبطاقة لسه مش مربوط">الاسم مطابق — اعتماد (غير متاح بعد)</button>
                 <button className="danger-btn" disabled title="التحقق من الروشتة والبطاقة لسه مش مربوط">رفض بسبب (غير متاح بعد)</button>
               </div>
-            </div>
+            </div>}
             <div className="bubbles">
               {thread.messages.map((m, i) => <p key={i} className={`bubble ${m.from}`}><b>{m.from === 'pharmacy' ? 'الصيدلية' : 'العميل'}:</b> {m.text} <small>{m.time}</small></p>)}
             </div>
-            {canQuote && (thread.status === 'waiting_pharmacist' || thread.status === 'quoted') ? (
+            {thread.kind === 'order' ? null : canQuote && (thread.status === 'waiting_pharmacist' || thread.status === 'quoted') ? (
               <div className="card" aria-label="تسعيرة الروشتة">
                 <strong>{thread.status === 'quoted' ? 'تحديث تسعيرة الروشتة' : 'تسعيرة الروشتة من غير طلب'}</strong>
                 <p className="muted">اكتب الإجمالي والعميل هيشوفه في المحادثة ويوافق عليه من عنده. دي تسعيرة بس، مش طلب ولا دفع.</p>
