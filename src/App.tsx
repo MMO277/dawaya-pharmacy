@@ -54,6 +54,13 @@ import {
   ORDER_CHAT_COLLECTION, orderChatViewMessages, planOrderChatReply,
   stripLegacyOrderChatFields,
 } from './orderChat.ts';
+import {
+  TEAM_ROLE_OPTIONS, TEAM_ROLES, TEAM_ROLE_LABELS, TEAM_ROLE_DESCRIPTIONS,
+  assignTeamRole, assignableTeamRole, canManageTeam, isTeamMemberSuspended,
+  listTeamMembers, lookupTeamPerson, normalizeDawayaCode, removeTeamMember,
+  suspendTeamMember, teamRoleLabel, teamStatusLabel,
+  type TeamMember, type TeamPerson, type TeamRole,
+} from './pharmacyTeam.ts';
 
 /*
  * دوايا صيدليات — واجهة كاملة من البروتوتايب المعتمد (Space dwy-llsydlyt).
@@ -73,7 +80,7 @@ import {
  */
 
 type Role = 'guest' | 'applicant' | 'pharmacy' | 'owner';
-type Tab = 'orders' | 'messages' | 'inventory' | 'discount' | 'reports' | 'account' | 'admin';
+type Tab = 'orders' | 'messages' | 'inventory' | 'discount' | 'reports' | 'team' | 'account' | 'admin';
 type OrderStatus = UiOrderStatus;
 
 interface Item {
@@ -729,6 +736,10 @@ export default function App() {
     { id: 'inventory', label: 'المخزون', show: can(staffRole, 'viewInventory') },
     { id: 'discount', label: 'الخصم', show: can(staffRole, 'manageDiscounts') },
     { id: 'reports', label: 'تقارير', show: can(staffRole, 'viewReports') },
+    // «فريق العمل» لصاحب الصيدلية بس — المدير والصيدلي والموظف
+    // والمندوب وإدارة المنصة ما يشوفوش القسم أصلًا، والخادم بيتحقق
+    // من الدور تاني قبل أي تعيين أو إيقاف أو إزالة.
+    { id: 'team', label: 'فريق العمل', show: canManageTeam(staffRole) },
     { id: 'account', label: 'الحساب', show: true },
     { id: 'admin', label: 'الإدارة العليا', badge: joins.filter((j) => j.state === 'pending').length, show: role === 'owner' },
   ];
@@ -797,6 +808,13 @@ export default function App() {
         {activeTab === 'inventory' && <Inventory items={items} pharmacyId={pharmacyId} staffRole={staffRole} toast={toast} pricesUploaded={pricesUploaded} readOnly={readOnly} />}
         {activeTab === 'discount' && <Discounts discounts={discounts} pharmacyId={pharmacyId} pharmacyName={pharmacyName} staffRole={staffRole} toast={toast} />}
         {activeTab === 'reports' && <Reports orders={orders} items={items} />}
+        {activeTab === 'team' && canManageTeam(staffRole) && (
+          <Team
+            key={`${user?.uid || ''}:${pharmacyId}:${staffRole}`}
+            staffRole={staffRole} pharmacyId={pharmacyId} currentUid={user?.uid || ''}
+            online={online} readOnly={readOnly} toast={toast}
+          />
+        )}
         {activeTab === 'account' && (
           <Account
             uid={user?.uid || ''}
@@ -809,10 +827,10 @@ export default function App() {
       </main>
 
       <nav className="bottom-nav" aria-label="تنقل سفلي">
-        {tabs.slice(0, 6).map((t) => (
+        {tabs.slice(0, 7).map((t) => (
           <button key={t.id} className={activeTab === t.id ? 'active' : ''} aria-current={activeTab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
-            <span className="nav-icon"><UnslopIcon name={{orders:'clipboard',messages:'chat',inventory:'package',discount:'tag',reports:'chart',account:'user',admin:'shield'}[t.id]} size={20} /></span>
-            <span>{{orders:'الطلبات',messages:'الرسائل',inventory:'المخزون',discount:'الخصم',reports:'تقارير',account:'الحساب',admin:'الإدارة'}[t.id]}</span>{!!t.badge && <em>{t.badge}</em>}
+            <span className="nav-icon"><UnslopIcon name={{orders:'clipboard',messages:'chat',inventory:'package',discount:'tag',reports:'chart',team:'users',account:'user',admin:'shield'}[t.id]} size={20} /></span>
+            <span>{{orders:'الطلبات',messages:'الرسائل',inventory:'المخزون',discount:'الخصم',reports:'تقارير',team:'الفريق',account:'الحساب',admin:'الإدارة'}[t.id]}</span>{!!t.badge && <em>{t.badge}</em>}
           </button>
         ))}
       </nav>
@@ -2209,6 +2227,312 @@ function Reports({ orders, items }: { orders: Order[]; items: Item[] }) {
           <li>أصناف قربت تخلص: {items.filter((i) => i.qty > 0 && i.qty <= i.lowAt).map((i) => i.name).join('، ') || 'مفيش'}</li>
           <li>أصناف خلصانة: {items.filter((i) => i.qty <= 0).map((i) => i.name).join('، ') || 'مفيش'}</li>
         </ul>
+      </article>
+    </section>
+  );
+}
+
+// ---- «فريق العمل» (pharmacy owner only, approved shape 2026-12-27) ----
+// The owner adds a person by their Dawaya code, confirms the name and
+// current role the server returns, then picks the role from the unified
+// SmartChoiceSelect dropdown. Every write goes to the trusted server
+// (pharmacyTeam.ts) — no direct Firestore role writes, no local cache
+// of team names/codes: state lives in this component's memory only and
+// is wiped on unmount / identity switch (key on the parent). Offline,
+// the section fails closed with an Arabic message instead of showing
+// a stale saved copy or claiming a change that never reached the server.
+function Team({ staffRole, pharmacyId, currentUid, online, readOnly, toast }: {
+  staffRole: string; pharmacyId: string; currentUid: string;
+  online: boolean; readOnly: boolean; toast: (m: string) => void;
+}) {
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [listError, setListError] = useState('');
+  const [error, setError] = useState('');
+  const [code, setCode] = useState('');
+  const [person, setPerson] = useState<TeamPerson | null>(null);
+  // Least-privilege default: the owner picks the real role explicitly
+  // from the dropdown before confirming.
+  const [selectedRole, setSelectedRole] = useState<TeamRole>('employee');
+  const [busy, setBusy] = useState('');
+  const addCardRef = useRef<HTMLElement | null>(null);
+  const loadingRef = useRef(false);
+  const writesBlocked = readOnly || !online;
+
+  const idToken = async (): Promise<string> => {
+    const u = auth.currentUser;
+    if (!u) return '';
+    return u.getIdToken().catch(() => '');
+  };
+
+  const refresh = async (): Promise<boolean> => {
+    if (!canManageTeam(staffRole) || loadingRef.current) return false;
+    if (isOffline()) {
+      setListError('مفيش اتصال دلوقتي، ففريق العمل ما اتحمّلش. بيانات الفريق مش محفوظة على الجهاز، جرّب تاني لما النت يرجع.');
+      return false;
+    }
+    loadingRef.current = true;
+    setLoading(true);
+    const r = await listTeamMembers({ idToken: await idToken() });
+    loadingRef.current = false;
+    setLoading(false);
+    if (!r.ok) { setListError(r.message); return false; }
+    if (r.pharmacyId && pharmacyId && r.pharmacyId !== pharmacyId) {
+      // Never render another pharmacy's team under this account.
+      setMembers([]); setLoaded(false);
+      setListError('الخادم رجّع فريق صيدلية مختلفة عن صيدليتك، فما عرضناش حاجة. حدّث الصفحة، ولو فضلت كده كلم إدارة دوايا.');
+      return false;
+    }
+    setMembers(r.members || []);
+    setLoaded(true);
+    setListError('');
+    return true;
+  };
+
+  useEffect(() => {
+    void refresh();
+    return () => { setMembers([]); setPerson(null); setCode(''); };
+    // Mount-only: identity/tenant/role switches remount via parent key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (online && !loaded && !loading) void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
+
+  if (!canManageTeam(staffRole)) return null;
+
+  const guardWrite = (): boolean => {
+    if (!canManageTeam(staffRole)) {
+      setError('قسم فريق العمل لصاحب الصيدلية بس، ومفيش حاجة اتغيرت.');
+      return false;
+    }
+    if (writesBlocked || isOffline()) {
+      setError('مفيش اتصال دلوقتي، فمفيش حاجة اتغيرت. جرّب تاني لما النت يرجع.');
+      return false;
+    }
+    return true;
+  };
+
+  const doLookup = async (rawCode: string) => {
+    if (!guardWrite()) return;
+    setBusy('lookup'); setError(''); setPerson(null);
+    const r = await lookupTeamPerson({ idToken: await idToken(), code: rawCode });
+    setBusy('');
+    if (!r.ok || !r.person) { setError(r.message); return; }
+    setPerson(r.person);
+    setCode(r.person.code || normalizeDawayaCode(rawCode));
+  };
+
+  const doAssign = async () => {
+    if (!person || !guardWrite()) return;
+    const roleLabel = TEAM_ROLE_LABELS[selectedRole];
+    const otherPharmacy = !!person.currentPharmacyId && !!pharmacyId
+      && person.currentPharmacyId !== pharmacyId;
+    const confirmText = `تعيين ${person.name || 'صاحب الكود'} (${person.code}) ${roleLabel} في صيدليتك؟`
+      + (otherPharmacy ? '\nالشخص ده مربوط حاليًا بصيدلية تانية، راجع قبل التأكيد.' : '');
+    if (!window.confirm(confirmText)) return;
+    setBusy('assign'); setError('');
+    const r = await assignTeamRole({
+      idToken: await idToken(), code: person.code, role: selectedRole,
+    });
+    setBusy('');
+    if (!r.ok) { setError(r.message); return; }
+    toast(`اتعيّن ${person.name || 'صاحب الكود'} ${roleLabel} في صيدليتك.`);
+    setPerson(null); setCode('');
+    await refresh();
+  };
+
+  const doSuspend = async (member: TeamMember) => {
+    if (!guardWrite()) return;
+    if (!window.confirm(`إيقاف دور ${member.name || member.code} مؤقتًا عندك؟`)) return;
+    setBusy(`suspend:${member.uid}`); setError('');
+    const r = await suspendTeamMember({ idToken: await idToken(), uid: member.uid });
+    setBusy('');
+    if (!r.ok) { setError(r.message); return; }
+    toast(`اتوقف دور ${member.name || member.code} مؤقتًا.`);
+    await refresh();
+  };
+
+  const doRemove = async (member: TeamMember) => {
+    if (!guardWrite()) return;
+    if (!window.confirm(`إزالة دور ${member.name || member.code} من صيدليتك؟ هيفقد صلاحياته على صيدليتك، وحسابه في دوايا نفسه هيفضل موجود.`)) return;
+    setBusy(`remove:${member.uid}`); setError('');
+    const r = await removeTeamMember({ idToken: await idToken(), uid: member.uid });
+    setBusy('');
+    if (!r.ok) { setError(r.message); return; }
+    toast(`اتشال دور ${member.name || member.code} من صيدليتك.`);
+    await refresh();
+  };
+
+  // Role change reuses the same lookup + confirm flow as adding, so the
+  // owner always re-confirms the person before the new role lands.
+  const startRoleChange = (member: TeamMember) => {
+    if (!guardWrite()) return;
+    setSelectedRole(assignableTeamRole(member.role) || 'employee');
+    setCode(member.code);
+    addCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    void doLookup(member.code);
+  };
+
+  const personInMyPharmacy = !!person && !!pharmacyId
+    && person.currentPharmacyId === pharmacyId;
+  const personInOtherPharmacy = !!person && !!person.currentPharmacyId
+    && !!pharmacyId && person.currentPharmacyId !== pharmacyId;
+
+  return (
+    <section>
+      <h2>فريق العمل</h2>
+      <p className="muted">
+        قسم لصاحب الصيدلية بس: عيّن المدير والصيدلي والموظف والمندوب بكود دوايا
+        بتاع كل واحد، ووقّف أي دور مؤقتًا أو شيله وقت ما تحب.
+      </p>
+      {writesBlocked && (
+        <div className="sim-banner" role="alert">
+          مفيش اتصال دلوقتي — بيانات فريق العمل مش محفوظة على الجهاز، والإجراءات
+          مقفولة لحد ما النت يرجع عشان مفيش حاجة تتحفظ وهميًا.
+        </div>
+      )}
+      {error && <div className="auth-error team-error" role="alert">{error}</div>}
+
+      <article className="card" ref={addCardRef}>
+        <h3 className="team-card-title"><UnslopIcon name="users" size={20} /> إضافة شخص بكوده دوايا</h3>
+        <p className="muted">
+          الشخص يسجل في دوايا ويبعتلك كوده من حسابه. ابحث بالكود، اتأكد من اسمه
+          ودوره الحالي، وبعدين اختار دوره عندك وأكّد.
+        </p>
+        <div className="row wrap team-code-row">
+          <label className="grow team-code-label">
+            كود دوايا
+            <input
+              className="team-code-input" dir="ltr" autoComplete="off" autoCapitalize="characters"
+              aria-label="كود دوايا" placeholder="DW-XXXXX-XXXXX" value={code}
+              onChange={(e) => { setCode(e.target.value); setPerson(null); setError(''); }}
+            />
+          </label>
+          <button
+            className="primary team-lookup-btn" disabled={!!busy || writesBlocked || !code.trim()}
+            onClick={() => void doLookup(code)}
+          >
+            {busy === 'lookup' ? 'بنبحث…' : 'بحث بالكود'}
+          </button>
+        </div>
+
+        {person && (
+          <div className="team-person">
+            <div className="row between wrap">
+              <strong>{person.name || 'من غير اسم مسجل'}</strong>
+              <span className="team-code" dir="ltr">{person.code}</span>
+            </div>
+            <p className="muted">
+              دوره الحالي: {teamRoleLabel(person.currentRole)}
+              {personInMyPharmacy && <> — موجود في فريق صيدليتك، والتأكيد هيغيّر دوره.</>}
+              {personInOtherPharmacy && <> — مربوط حاليًا بصيدلية تانية، راجع قبل التأكيد.</>}
+              {!person.currentPharmacyId && <> — مش مربوط بصيدلية حاليًا.</>}
+            </p>
+            <label>
+              دوره في صيدليتك
+              <SmartChoiceSelect
+                value={selectedRole}
+                onChange={(v) => setSelectedRole(v as TeamRole)}
+                options={TEAM_ROLE_OPTIONS}
+                modalTitle="اختار دوره في صيدليتك"
+                disabled={!!busy || writesBlocked}
+              />
+            </label>
+            <button
+              className="primary team-assign-btn" disabled={!!busy || writesBlocked}
+              onClick={() => void doAssign()}
+            >
+              {busy === 'assign'
+                ? 'بيتنفذ…'
+                : personInMyPharmacy ? 'تأكيد تغيير الدور' : 'تأكيد الإضافة للفريق'}
+            </button>
+          </div>
+        )}
+
+        <ul className="team-role-guide">
+          {TEAM_ROLES.map((role) => (
+            <li key={role}>
+              <strong>{TEAM_ROLE_LABELS[role]}</strong>
+              <span>{TEAM_ROLE_DESCRIPTIONS[role]}</span>
+            </li>
+          ))}
+        </ul>
+      </article>
+
+      <article className="card">
+        <div className="row between wrap">
+          <h3 className="team-card-title">أعضاء الفريق{loaded ? ` (${members.length})` : ''}</h3>
+          <button disabled={loading || !!busy} onClick={() => void refresh()}>
+            {loading ? 'بنحمّل…' : 'تحديث'}
+          </button>
+        </div>
+        {listError && (
+          <div className="auth-error team-error" role="alert">
+            {listError}
+            {loaded && ' اللي ظاهر تحت ممكن يكون قديم لحد ما التحديث ينجح.'}
+          </div>
+        )}
+        {loading && !loaded && <p className="muted">بنحمّل فريق العمل…</p>}
+        {loaded && members.length === 0 && (
+          <div className="empty-state">
+            <h3>لسه مفيش أعضاء في فريق العمل</h3>
+            <p className="muted">
+              أول ما تعيّن مدير أو صيدلي أو موظف أو مندوب بكوده من فوق، هيظهر هنا
+              باسمه وكوده ودوره وحالته.
+            </p>
+          </div>
+        )}
+        {loaded && members.length > 0 && (
+          <ul className="team-members">
+            {members.map((member) => {
+              const isSelf = !!currentUid && member.uid === currentUid;
+              const isOwnerMember = ['owner', 'pharmacy_owner']
+                .includes(member.role.trim().toLowerCase());
+              const suspended = isTeamMemberSuspended(member.status);
+              return (
+                <li key={member.uid} className="team-member">
+                  <div className="row between wrap">
+                    <strong>{member.name || 'من غير اسم مسجل'}{isSelf ? ' (إنت)' : ''}</strong>
+                    <span className="team-code" dir="ltr">{member.code}</span>
+                  </div>
+                  <div className="row wrap team-member-meta">
+                    <span className="pill">{teamRoleLabel(member.role)}</span>
+                    <span className={suspended ? 'pill warn' : 'pill'}>
+                      {teamStatusLabel(member.status)}
+                    </span>
+                  </div>
+                  {!isSelf && !isOwnerMember && (
+                    <div className="row wrap team-member-actions">
+                      <button
+                        disabled={!!busy || writesBlocked || !member.code}
+                        onClick={() => startRoleChange(member)}
+                      >
+                        تغيير الدور
+                      </button>
+                      {!suspended && (
+                        <button
+                          disabled={!!busy || writesBlocked}
+                          onClick={() => void doSuspend(member)}
+                        >
+                          {busy === `suspend:${member.uid}` ? 'بيتنفذ…' : 'إيقاف مؤقت'}
+                        </button>
+                      )}
+                      <button
+                        className="danger-btn" disabled={!!busy || writesBlocked}
+                        onClick={() => void doRemove(member)}
+                      >
+                        {busy === `remove:${member.uid}` ? 'بيتنفذ…' : 'إزالة الدور'}
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </article>
     </section>
   );
