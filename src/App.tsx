@@ -44,7 +44,12 @@ import {
 } from './pharmacyOps';
 import { GoogleAuthProvider as WebGoogleAuthProvider } from 'firebase/auth';
 import { authErrMsg, consumeGoogleRedirectPending, markGoogleRedirectPending, shouldFallbackToRedirect } from './authErrors';
-import { initPharmacyPush, unregisterPharmacyPush } from './pushNotifications';
+import {
+  initPharmacyPush, unregisterPharmacyPush,
+  enablePharmacyWebPush, disablePharmacyWebPush,
+  getPharmacyWebPushStatus, refreshPharmacyWebPush,
+  type PushAccount, type WebPushStatus,
+} from './pushNotifications';
 import {
   biometricErrorMessageAr, biometricStatus, clearBiometricLockBinding,
   disableBiometricLock, enableBiometricLock, hasBiometricBridge,
@@ -599,11 +604,15 @@ export default function App() {
     try { clearDpLocalStorage(localStorage); } catch { /* ignore */ }
   }, []);
   useEffect(() => {
-    // Push (Android APK): only a pharmacy-bound account registers this
-    // device, so a locked phone hears about a new order. Owner/admin
-    // alone never registers — no pharmacy binding, no order alerts, and
-    // never any chat/Rx content (generic server copy only). Web no-ops.
+    // Push: only a pharmacy-bound account registers this device, so a
+    // locked phone hears about a new order. Owner/admin alone never
+    // registers — no pharmacy binding, no order alerts, and never any
+    // chat/Rx content (generic server copy only). Android APK uses FCM;
+    // web/iPhone Web Push is enabled only from the settings button
+    // (user gesture), here we just re-register an already-enabled
+    // subscription whose endpoint may have rotated.
     if (!user || role !== 'pharmacy' || !pharmacyId) return;
+    void refreshPharmacyWebPush({ user, pharmacyId }).catch(() => {});
     let cleanup: (() => void) | undefined;
     let cancelled = false;
     void initPharmacyPush({ user, pharmacyId, onOpenOrders: () => setTab('orders') })
@@ -818,7 +827,7 @@ export default function App() {
         )}
         {activeTab === 'account' && (
           <Account
-            uid={user?.uid || ''}
+            uid={user?.uid || ''} pushUser={user}
             staffRole={staffRole} prep={prep} setPrep={setPrep} savePrep={() => void savePrep()}
             deliveryFee={deliveryFee} saveDeliveryFee={(fee: number) => void saveDeliveryFee(fee)}
             toast={toast} pharmacyId={pharmacyId}
@@ -1404,7 +1413,7 @@ function Orders({ orders, items, openState, openStateKnown, setOpenState, prep, 
         </div>
         <p className="muted">وقت التجهيز المعلن: {prep} دقيقة</p>
       </section>
-      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا، وهيوصلك تنبيه على الموبايل حتى لو التطبيق مقفول (بعد تثبيت نسخة Android والموافقة على الإشعارات).</p></div>}
+      {orders.length===0 && <div className="card empty-state"><h3>لسه مفيش طلبات</h3><p className="muted">أول طلب يوصل صيدليتك هيظهر هنا، وهيوصلك تنبيه على الموبايل حتى لو التطبيق مقفول (بعد تفعيل الإشعارات: نسخة Android، أو على الآيفون بعد إضافة التطبيق للشاشة الرئيسية وتفعيلها من الحساب والإعدادات).</p></div>}
       <div className="grid">
         {orders.map((o) => {
           const busy = busyOrderId === o.id;
@@ -2545,8 +2554,8 @@ function Team({ staffRole, pharmacyId, currentUid, online, readOnly, toast }: {
   );
 }
 
-function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDeliveryFee, toast, pharmacyId }: {
-  uid: string;
+function Account({ uid, pushUser, staffRole, prep, setPrep, savePrep, deliveryFee, saveDeliveryFee, toast, pharmacyId }: {
+  uid: string; pushUser: PushAccount | null;
   staffRole: string; prep: number; setPrep: (n: number) => void; savePrep: () => void;
   deliveryFee: number | null; saveDeliveryFee: (fee: number) => void;
   toast: (m: string) => void; pharmacyId?: string;
@@ -2592,6 +2601,36 @@ function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDel
       setBiometricBusy(false);
     }
   };
+  // Web Push (iPhone Home Screen app / browser): card always visible;
+  // subscribing needs the button tap (user gesture), iOS 16.4+ only
+  // from the installed app. Android APK keeps its FCM path.
+  const [webPush, setWebPush] = useState<WebPushStatus | null>(null);
+  const [webPushBusy, setWebPushBusy] = useState(false);
+  const refreshWebPushStatus = () => {
+    void getPharmacyWebPushStatus({ user: pushUser, pharmacyId: pharmacyId || '' })
+      .then(setWebPush).catch(() => setWebPush({ support: 'unsupported', enabled: false }));
+  };
+  useEffect(refreshWebPushStatus, [uid, pharmacyId]);
+  const toggleWebPush = async () => {
+    if (webPushBusy || !pushUser || !pharmacyId) return;
+    setWebPushBusy(true);
+    try {
+      if (webPush?.enabled) {
+        await disablePharmacyWebPush({ user: pushUser, pharmacyId });
+        toast('اتوقفت إشعارات الجهاز ده. التنبيهات جوه التطبيق لسه شغالة.');
+      } else {
+        const result = await enablePharmacyWebPush({ user: pushUser, pharmacyId });
+        if (result.ok) toast('اتفعّلت الإشعارات على الجهاز ده. هيوصلك تنبيه عام عند طلب أو رسالة جديدة حتى لو التطبيق مقفول.');
+        else if (result.reason === 'denied') toast('الإشعارات مقفولة للجهاز ده. افتح إعدادات الجهاز واسمح بالإشعارات لدوايا صيدليات، وبعدين جرّب تاني.');
+        else if (result.reason === 'ios-install') toast('على الآيفون لازم تضيف دوايا صيدليات للشاشة الرئيسية الأول وتفتحها من الأيقونة، وبعدين تفعّل الإشعارات من هنا.');
+        else if (result.reason === 'register-failed') toast('المتصفح وافق على الإشعارات، بس تسجيل الجهاز عند السيرفر ما تمش. جرّب تاني وانت متصل بالنت.');
+        else toast('تعذر تفعيل الإشعارات على الجهاز ده. جرّب تاني.');
+      }
+    } finally {
+      setWebPushBusy(false);
+      refreshWebPushStatus();
+    }
+  };
   return (
     <section>
       <h2>الحساب والإعدادات</h2>
@@ -2624,6 +2663,38 @@ function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDel
               </button>
             ))}
           </div>
+        </article>
+
+        <article className="card">
+          <h3>إشعارات الطلبات والرسائل</h3>
+          <p className="muted">تنبيه عام على الجهاز ده عند وصول طلب أو رسالة جديدة لصيدليتك، حتى لو التطبيق مقفول — من غير اسم عميل أو محتوى محادثة أو روشتة على شاشة القفل. التفعيل والإيقاف لجهازك ده بس، والخروج من الحساب بيوقف إشعارات الجهاز تلقائيًا.</p>
+          {webPush?.support === 'ios-install' && (
+            <p className="muted">على الآيفون (iOS 16.4 أو أحدث) الإشعارات بتشتغل من التطبيق المثبّت بس: افتح دوايا صيدليات في Safari، اضغط زر المشاركة، اختار «إضافة إلى الشاشة الرئيسية»، وبعدين افتح التطبيق من الأيقونة الجديدة وسجّل دخولك وفعّل الإشعارات من هنا.</p>
+          )}
+          {webPush?.support === 'native' && (
+            <p className="muted">انت فاتح نسخة Android، وإشعاراتها بتتسجّل لصيدليتك تلقائيًا بعد الموافقة على إشعارات الجهاز.</p>
+          )}
+          {webPush?.support === 'unsupported' && (
+            <p className="muted">المتصفح أو الجهاز ده ما بيدعمش إشعارات الويب. جرّب من متصفح حديث، أو من نسخة Android، أو على الآيفون بعد إضافة التطبيق للشاشة الرئيسية (iOS 16.4 أو أحدث).</p>
+          )}
+          {webPush?.support === 'denied' && (
+            <p className="muted">الإشعارات مقفولة لدوايا صيدليات من إعدادات الجهاز. اسمح بيها من إعدادات الجهاز الأول، وبعدين ارجع فعّلها من هنا.</p>
+          )}
+          <div className="row wrap">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(webPush?.enabled)}
+              aria-label="إشعارات الطلبات والرسائل على الجهاز ده"
+              className={webPush?.enabled ? 'primary' : 'ghost'}
+              disabled={webPushBusy || !pharmacyId || webPush?.support === 'native' || webPush?.support === 'unsupported'}
+              onClick={() => void toggleWebPush()}
+            >
+              {webPushBusy ? 'استنى لحظة…' : webPush?.enabled ? 'مفعّلة على الجهاز ده — اضغط للإيقاف' : 'تفعيل الإشعارات على الجهاز ده'}
+            </button>
+            {webPush?.enabled && <span className="pill">شغالة</span>}
+          </div>
+          {!pharmacyId && <p className="muted">حسابك مش مربوط بصيدلية، فمفيش إشعارات طلبات تتفعّل له.</p>}
         </article>
 
         <article className="card">
@@ -2705,7 +2776,7 @@ function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDel
         <ul>
           <li>دوايا صيدليات تطبيق موبايل Capacitor من نفس كود الويب، زي دوايا الأساسي، وبيحمّل أحدث نسخة منشورة عند الفتح.</li>
           <li>التطبيقان متوصلين على نفس Firebase والحساب والأدوار والطلبات ومحادثات الروشتات.</li>
-          <li>إشعارات Push: نسخة Android بتسجّل الجهاز لصيدليتك بعد الموافقة على الإشعارات، وبيوصلك تنبيه عام عند طلب أو رسالة جديدة حتى لو الجهاز مقفول — من غير اسم عميل أو محتوى محادثة أو روشتة على شاشة القفل.</li>
+          <li>إشعارات Push: نسخة Android بتسجّل الجهاز لصيدليتك بعد الموافقة على الإشعارات، وعلى الآيفون (iOS 16.4 أو أحدث) بعد إضافة دوايا صيدليات للشاشة الرئيسية وتفعيل الإشعارات من «الحساب والإعدادات» — وبيوصلك تنبيه عام عند طلب أو رسالة جديدة حتى لو الجهاز مقفول، من غير اسم عميل أو محتوى محادثة أو روشتة على شاشة القفل.</li>
           <li>من غير نت، التطبيق يعرض آخر بيانات وصلت ويقفل الإجراءات بدل ما يحفظ وهميًا. بيانات الطلبات والروشتات مش بتتخزن على الجهاز بعد الخروج.</li>
           <li>نسخة Android الرسمية لازم تتوقع بمفتاح Release خاص بصاحب المنصة محفوظ بره الريبو؛ من غيره البناء بيقف ومش بينشر نسخة Debug.</li>
         </ul>

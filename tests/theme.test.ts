@@ -53,7 +53,7 @@ test('splash/manifest/404/capacitor use sandy, original logo untouched', () => {
 
 test('service worker bumped so the installed app receives the update', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /SHELL_CACHE = CACHE_PREFIX \+ 'v4'/);
+  assert.match(sw, /SHELL_CACHE = CACHE_PREFIX \+ 'v5'/);
 });
 
 test('APK splash replaces Capacitor blue default with original logo on sandy', () => {
