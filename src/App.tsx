@@ -890,6 +890,12 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
             <span className="g">G</span> {busy ? 'بنفتح Google…' : 'تسجيل الدخول بـ Google'} <span aria-hidden="true">←</span>
           </button>
           <p className="login-note">نفس حسابك في دوايا — من غير كلمة سر جديدة، ومن غير تسجيل من أول وجديد.</p>
+          {!Capacitor.isNativePlatform() && (
+            <div className="login-download">
+              <a href="/apk" download>حمّل تطبيق دوايا صيدليات للأندرويد <span aria-hidden="true">↓</span></a>
+              <small>نسخة موقّعة رسميًا، بتتحدّث لوحدها مع كل إصدار جديد.</small>
+            </div>
+          )}
           <div className="login-features">
             <div><UnslopIcon name="bell" size={20} /><b>تنبيهات جوه التطبيق</b></div>
             <div><UnslopIcon name="chat" size={20} /><b>شات وروشتات وبدائل</b></div>
