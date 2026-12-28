@@ -609,3 +609,9 @@ html[data-theme] a{color:var(--accent)}
 html[data-theme="dark"] a{color:#f0a173}
 html[data-theme] .icon-btn em,html[data-theme] .tabs em,html[data-theme] .bottom-nav em,html[data-theme] .thread em{background:var(--danger);color:#fff}
 html[data-theme] .hero-bg::before{background:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:44px 44px;opacity:.35}
+
+/* رابط تحميل تطبيق الأندرويد على شاشة الدخول (زي /apk في موقع دوايا الأساسي) */
+.login-download{display:grid;gap:6px;max-width:448px;margin-top:14px}
+.login-download a{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);color:#fff;font-weight:800;padding:12px 18px;border-radius:999px;text-decoration:none;transition:background .2s ease,transform .2s ease}
+.login-download a:hover{background:rgba(255,255,255,.22);transform:translateY(-1px)}
+.login-download small{color:rgba(255,255,255,.7);text-align:center}
