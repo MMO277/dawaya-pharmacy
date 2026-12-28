@@ -86,6 +86,42 @@ jobs:
           rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
           sed -i 's/#FFFFFF/#D2D1A3/' android/app/src/main/res/values/ic_launcher_background.xml
           grep -q '@mipmap/ic_launcher_foreground' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+      - name: Sandy splash with original Dawaya logo (no Capacitor default)
+        if: steps.signing.outputs.mode == 'release'
+        run: |
+          set -e
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          import glob, os
+          from PIL import Image
+          # Original Dawaya logo only — never the blue Capacitor default
+          # splash that `cap add android` generates into drawable*/splash.png.
+          logo = Image.open("public/brand/dawaya-icon-512.png").convert("RGBA")
+          def splash(bg):
+              canvas = Image.new("RGBA", (1080, 1920), (*bg, 255))
+              inner = logo.resize((420, 420), Image.Resampling.LANCZOS)
+              canvas.paste(inner, ((1080 - 420) // 2, (1920 - 420) // 2), inner)
+              return canvas
+          light = splash((251, 243, 233))   # #FBF3E9 warm-sandy cream
+          dark = splash((29, 18, 12))       # #1D120C warm dark brown
+          targets = glob.glob("android/app/src/main/res/drawable*/splash.png")
+          if not targets:
+              targets = ["android/app/src/main/res/drawable/splash.png"]
+          for t in targets:
+              os.makedirs(os.path.dirname(t), exist_ok=True)
+              light.save(t, format="PNG")
+          night_dir = "android/app/src/main/res/drawable-night"
+          os.makedirs(night_dir, exist_ok=True)
+          dark.save(os.path.join(night_dir, "splash.png"), format="PNG")
+          # Fail closed: every splash must be sandy, none may keep the
+          # white background of the Capacitor default blue-cross splash.
+          for t in targets:
+              px = Image.open(t).convert("RGBA").getpixel((4, 4))[:3]
+              assert px == (251, 243, 233), (t, px)
+          night_px = Image.open(os.path.join(night_dir, "splash.png")).convert("RGBA").getpixel((4, 4))[:3]
+          assert night_px == (29, 18, 12), night_px
+          print("Sandy splash written for", len(targets), "densities + night; Capacitor default removed")
+          PY
       - name: Apply Firebase Android config and monotonic version
         if: steps.signing.outputs.mode == 'release'
         run: |

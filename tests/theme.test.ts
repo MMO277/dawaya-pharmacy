@@ -53,5 +53,19 @@ test('splash/manifest/404/capacitor use sandy, original logo untouched', () => {
 
 test('service worker bumped so the installed app receives the update', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /SHELL_CACHE = CACHE_PREFIX \+ 'v3'/);
+  assert.match(sw, /SHELL_CACHE = CACHE_PREFIX \+ 'v4'/);
+});
+
+test('APK splash replaces Capacitor blue default with original logo on sandy', () => {
+  const workflow = read('.github/workflows/build-apk.yml');
+  assert.match(workflow, /Sandy splash with original Dawaya logo \(no Capacitor default\)/);
+  assert.ok(workflow.includes('public/brand/dawaya-icon-512.png'));
+  assert.ok(workflow.includes('(251, 243, 233)'), 'light sandy #FBF3E9');
+  assert.ok(workflow.includes('(29, 18, 12)'), 'dark sandy #1D120C');
+  assert.ok(workflow.includes('drawable-night'), 'night splash variant');
+  assert.ok(workflow.includes('Capacitor default removed'));
+  // Splash step must run after cap sync generated the default resources.
+  assert.ok(workflow.indexOf('Sandy splash') > workflow.indexOf('cap sync android'));
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(pkg.version, '0.3.1');
 });
