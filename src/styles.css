@@ -424,3 +424,188 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
   .team-lookup-btn{width:100%}
   .bottom-nav button{font-size:10.5px;padding-inline:1px}
 }
+
+/* «رملي دافي» — نفس هوية دوايا الرئيسي (2026-12-28): شركة واحدة.
+   المظهر يفتح فاتح لحد ما المستخدم يغيّره بنفسه من الحساب
+   والإعدادات (فاتح / داكن / حسب الجهاز). الشكل والترتيب زي ما هما،
+   الألوان بس. اللوجو الأصلي ما اتلمسش. */
+html[data-theme="light"]{
+  --bg:#fbf3e9; --surface:#fffdf9; --surface-2:#f7e8d8; --surface-3:#f9e4d8;
+  --ink:#3a2113; --muted:#7a5c44; --line:#ead9c6;
+  --accent:#a63d21; --accent-2:#b84a26; --accent-soft:#f9e4d8; --on-accent:#fff7ed;
+  --header:#fffdf9; --shadow:rgba(58,33,19,.10);
+  --navy:#5c3420; --navy2:#5c3420; --blue:#a63d21; --teal:#b84a26; --teal-dark:#a63d21;
+  --light-cyan:#a63d21; --tint:#f7e8d8; --accent-strong:#84301a; --teal-nav:#b84a26; --teal-soft:#f9e4d8;
+  --ok:#2e7d5b; --green-bg:#e6f4ee; --amber:#8a6108; --amber-bg:#fff7e0; --red-bg:#fdecea;
+  color-scheme:light;
+}
+html[data-theme="dark"]{
+  --bg:#1d120c; --surface:#2a1b12; --surface-2:#241610; --surface-3:#3a2113;
+  --ink:#f7ead9; --muted:#c9ae97; --line:rgba(247,234,217,.16);
+  --accent:#b84a26; --accent-2:#d97b4f; --accent-soft:rgba(240,161,115,.16); --on-accent:#fff7ed;
+  --header:#241610; --shadow:rgba(0,0,0,.35);
+  --navy:#2a1b12; --navy2:#2a1b12; --blue:#f0a173; --teal:#f0a173; --teal-dark:#f0a173;
+  --light-cyan:#f0a173; --tint:#241610; --accent-strong:#f0a173; --teal-nav:#f0a173; --teal-soft:rgba(240,161,115,.16);
+  --ok:#7bd3a8; --green-bg:rgba(46,125,91,.25); --amber:#f0c173; --amber-bg:rgba(217,119,6,.18); --red-bg:rgba(179,38,30,.22);
+  color-scheme:dark;
+}
+html[data-theme] body{background:var(--bg);color:var(--ink)}
+html[data-theme] .app{background:radial-gradient(600px 300px at 85% -5%,var(--accent-soft),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg));color:var(--ink)}
+html[data-theme] .content{color:var(--ink)}
+html[data-theme] .content h2,html[data-theme] .content h3{color:var(--ink)}
+html[data-theme] .muted,html[data-theme] .card .muted,html[data-theme] .login-card .muted{color:var(--muted)}
+html[data-theme] .card{background:var(--surface);border:1px solid var(--line);color:var(--ink);box-shadow:0 10px 26px var(--shadow)}
+html[data-theme] button{background:var(--surface);color:var(--ink);border-color:var(--line)}
+html[data-theme] button:hover{border-color:var(--accent)}
+html[data-theme] button.primary{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:var(--on-accent);border-color:transparent}
+html[data-theme] button.danger-btn{background:var(--red-bg);color:var(--danger);border-color:var(--line)}
+html[data-theme] button.ghost{background:transparent;color:var(--ink)}
+html[data-theme] input,html[data-theme] select,html[data-theme] textarea{background:var(--surface);color:var(--ink);border-color:var(--line)}
+html[data-theme] input::placeholder,html[data-theme] textarea::placeholder{color:var(--muted)}
+html[data-theme] th,html[data-theme] td{border-color:var(--line)}
+html[data-theme] :focus-visible{outline-color:var(--accent)}
+
+/* الفتح والدخول */
+html[data-theme] .splash{background:radial-gradient(600px 300px at 50% 0,var(--accent-soft),transparent 60%),linear-gradient(155deg,var(--bg),var(--bg));color:var(--ink)}
+html[data-theme] .splash h1 span,html[data-theme] .brand span,html[data-theme] .login h1 span{color:var(--accent)}
+html[data-theme="dark"] .splash h1 span,html[data-theme="dark"] .login h1 span{color:#f0a173}
+html[data-theme] .splash-progress{background:var(--surface-3)}
+html[data-theme] .splash-progress i{background:linear-gradient(90deg,var(--accent),var(--accent-2))}
+html[data-theme] .word-pill{background:var(--accent);color:var(--on-accent)!important}
+html[data-theme] .hero-bg{background:radial-gradient(600px 300px at 85% -5%,var(--accent-soft),transparent 60%),radial-gradient(500px 260px at 5% 105%,var(--accent-soft),transparent 60%),linear-gradient(155deg,var(--bg),var(--bg))}
+html[data-theme] .login{background:radial-gradient(600px 300px at 85% -5%,var(--accent-soft),transparent 60%),linear-gradient(155deg,var(--bg),var(--bg));color:var(--ink)}
+html[data-theme] .login-wrap{color:var(--ink)}
+html[data-theme] .login-brand small{color:var(--muted)}
+html[data-theme] .glass-pill{background:var(--surface);border-color:var(--line);color:var(--ink)}
+html[data-theme] .glass-pill svg,html[data-theme] .login-features svg,html[data-theme] .float-chip svg{color:var(--accent)}
+html[data-theme="dark"] .glass-pill svg,html[data-theme="dark"] .login-features svg,html[data-theme="dark"] .float-chip svg{color:#f0a173}
+html[data-theme] .login-copy h1 span{background:linear-gradient(90deg,var(--accent),var(--accent-2));-webkit-background-clip:text;background-clip:text;color:transparent}
+html[data-theme] .login-sub,html[data-theme] .login-note,html[data-theme] .login-points{color:var(--muted)}
+html[data-theme] .login .google-btn,html[data-theme] .google-btn{background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 8px 20px var(--shadow)}
+html[data-theme] .login .google-btn:hover{box-shadow:0 14px 34px var(--shadow)}
+html[data-theme] .login-card{background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 24px 60px var(--shadow)}
+html[data-theme] .login-features div{background:var(--surface);border:1px solid var(--line);color:var(--ink)}
+html[data-theme] .glow-orb.a,html[data-theme] .glow-orb.b{background:var(--accent-2);opacity:.28}
+html[data-theme] .auth-error{background:var(--amber-bg);color:var(--amber);border:1px solid var(--line)}
+html[data-theme] .pending{background:var(--accent-soft);color:var(--ink)}
+html[data-theme] .chooser small{color:var(--muted)}
+html[data-theme] .phone-preview{background:var(--surface);color:var(--ink);box-shadow:0 30px 70px var(--shadow)}
+html[data-theme] .phone-head{background:var(--header);color:var(--ink);border-bottom:1px solid var(--line)}
+html[data-theme] .phone-head small{color:var(--muted)}
+html[data-theme] .verified-pill{background:var(--accent-soft);color:var(--accent)}
+html[data-theme="dark"] .verified-pill{color:#f0a173}
+html[data-theme] .phone-tiles div{background:var(--surface-2);border-color:var(--line)}
+html[data-theme] .phone-tiles strong{color:var(--accent)}
+html[data-theme="dark"] .phone-tiles strong{color:#f0a173}
+html[data-theme] .phone-tiles span,html[data-theme] .phone-caption{color:var(--muted)}
+html[data-theme] .phone-order{border-color:var(--accent-2);background:var(--amber-bg)}
+html[data-theme] .phone-progress{background:var(--surface)}
+html[data-theme] .phone-progress i{background:linear-gradient(90deg,var(--accent-2),var(--accent))}
+html[data-theme] .phone-chat{background:var(--surface-2);color:var(--ink)}
+html[data-theme] .float-chip{background:var(--surface);color:var(--ink);box-shadow:0 14px 30px var(--shadow)}
+html[data-theme] .chip-a{color:var(--amber)} html[data-theme] .chip-b{color:var(--ok)}
+html[data-theme] .preview-card{background:linear-gradient(135deg,var(--surface),var(--surface-2));color:var(--ink);border:1px solid var(--line);box-shadow:0 16px 34px var(--shadow)}
+html[data-theme] .preview-card span{color:var(--muted)}
+html[data-theme] .preview-card em{color:var(--accent)}
+html[data-theme="dark"] .preview-card em{color:#f0a173}
+html[data-theme] .preview-mini{background:var(--surface-2);border-color:var(--line)}
+html[data-theme] .preview-mini strong{color:var(--accent)}
+html[data-theme="dark"] .preview-mini strong{color:#f0a173}
+html[data-theme] .preview-mini span{color:var(--muted)}
+
+/* الشريط العلوي والتنقل */
+html[data-theme] .topbar{background:var(--header);color:var(--ink);border-bottom:1px solid var(--line);box-shadow:0 10px 28px var(--shadow)}
+html[data-theme] .brand small{color:var(--muted)}
+html[data-theme] .brand .ph-logo{border-color:var(--accent)}
+html[data-theme] .top-actions .ghost{color:var(--ink);border-color:var(--line)}
+html[data-theme] .icon-btn{background:var(--surface-2);color:var(--ink)}
+html[data-theme] .admin-pill{background:var(--accent-soft);color:var(--accent);border:1px solid var(--line)}
+html[data-theme="dark"] .admin-pill{color:#f0a173}
+html[data-theme] .avatar-m{background:var(--accent);color:var(--on-accent);border-color:var(--surface-3)}
+html[data-theme] .op-switch{background:var(--surface-2);border-color:var(--line)}
+html[data-theme] .op-switch button{background:transparent;color:var(--muted)}
+html[data-theme] .op-switch button.active{background:var(--accent);color:var(--on-accent)}
+html[data-theme] .tabs{background:var(--header);border-bottom:1px solid var(--line)}
+html[data-theme] .tabs button{background:transparent;color:var(--muted);border-color:transparent}
+html[data-theme] .tabs button.active{background:transparent;color:var(--accent);border-bottom:3px solid var(--accent)}
+html[data-theme="dark"] .tabs button.active{color:#f0a173;border-bottom-color:#f0a173}
+html[data-theme] .bottom-nav{background:var(--surface);border:1px solid var(--line);box-shadow:0 18px 44px var(--shadow)}
+html[data-theme] .bottom-nav button{background:transparent;color:var(--muted)}
+html[data-theme] .bottom-nav button.active{background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 -3px 0 var(--accent)}
+html[data-theme="dark"] .bottom-nav button.active{color:#f0a173;box-shadow:inset 0 -3px 0 #f0a173}
+html[data-theme] .bottom-nav button.active .nav-icon{color:inherit}
+html[data-theme] .open-bar{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:var(--on-accent);box-shadow:0 12px 28px var(--shadow)}
+html[data-theme] .toast{background:#5c3420;color:#fff7ed;box-shadow:0 12px 30px var(--shadow)}
+html[data-theme="dark"] .toast{background:#3a2113;color:#f7ead9}
+html[data-theme] .notif-panel{background:var(--surface);color:var(--ink)}
+
+/* المحتوى */
+html[data-theme] .kpis div{background:var(--surface);border:1px solid var(--line);box-shadow:0 10px 24px var(--shadow)}
+html[data-theme] .kpi-icon{background:var(--accent-soft);color:var(--accent)}
+html[data-theme="dark"] .kpi-icon{color:#f0a173}
+html[data-theme] .kpis strong{color:var(--ink)}
+html[data-theme] .kpis span{color:var(--muted)}
+html[data-theme] .order{border-inline-start-color:var(--accent)}
+html[data-theme] .timeline{color:var(--muted)}
+html[data-theme] .timeline li{background:var(--surface-2)}
+html[data-theme] .pill{background:var(--accent-soft);color:var(--accent)}
+html[data-theme="dark"] .pill{color:#f0a173}
+html[data-theme] .pill.warn{background:var(--amber-bg);color:var(--amber)}
+html[data-theme] .pill.danger{background:var(--red-bg);color:var(--danger)}
+html[data-theme] .sim-banner,html[data-theme] .sim-pill{background:var(--amber-bg);color:var(--amber);border-color:var(--line)}
+html[data-theme] .op-options button{background:var(--surface-2);color:var(--ink);border-color:var(--line)}
+html[data-theme] .op-options button.active{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
+html[data-theme] .op-options small{color:var(--muted)}
+html[data-theme] .thread{background:var(--surface-2);color:var(--ink);border:1px solid var(--line)}
+html[data-theme] .thread.active{border-color:var(--accent);background:var(--accent-soft)}
+html[data-theme] .thread small,html[data-theme] .thread span{color:var(--muted)}
+html[data-theme] .rx-img{background:repeating-linear-gradient(45deg,var(--surface-2),var(--surface-2) 12px,var(--accent-soft) 12px,var(--accent-soft) 24px);border-color:var(--accent);color:var(--accent)}
+html[data-theme="dark"] .rx-img{color:#f0a173}
+html[data-theme] .bubble{background:var(--surface-2);color:var(--ink);border:1px solid var(--line)}
+html[data-theme] .bubble.pharmacy{background:var(--green-bg)}
+html[data-theme] .bubble.admin{background:var(--amber-bg)}
+html[data-theme] .bubble small{color:var(--muted)}
+html[data-theme] .bars i{background:linear-gradient(180deg,var(--accent-2),var(--accent))}
+html[data-theme] .bars span{color:var(--muted)}
+html[data-theme] .big-logo{border-color:var(--accent)}
+html[data-theme] .link-method{background:var(--surface-2);color:var(--ink);border:1px solid var(--line)}
+html[data-theme] .link-method strong{color:var(--ink)}
+html[data-theme] .link-method span{color:var(--accent)}
+html[data-theme="dark"] .link-method span{color:#f0a173}
+html[data-theme] .link-method small{color:var(--muted)}
+html[data-theme] .link-method.active{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 3px var(--accent-soft)}
+html[data-theme] .order-lines>li{border-color:var(--line);background:var(--surface-2);color:var(--ink)}
+html[data-theme] .line-decisions button.active,html[data-theme] .reason-presets button.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+html[data-theme] .alt-result{background:var(--surface);color:var(--ink)}
+html[data-theme] .alt-result.active{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 3px var(--accent-soft)}
+html[data-theme] .alt-result-main small{color:var(--muted)}
+html[data-theme] .sheet-backdrop,html[data-theme] .dawaya-smart-select-backdrop{background:rgba(58,33,19,.55)}
+html[data-theme="dark"] .sheet-backdrop,html[data-theme="dark"] .dawaya-smart-select-backdrop{background:rgba(0,0,0,.62)}
+html[data-theme] .sheet{background:var(--surface);color:var(--ink);box-shadow:0 24px 60px var(--shadow)}
+html[data-theme] .admin-control-link{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:var(--on-accent)}
+
+/* القوائم المنسدلة الموحدة */
+html[data-theme] .dawaya-smart-select-trigger{border-color:var(--accent);background:var(--surface);color:var(--ink)}
+html[data-theme] .dawaya-smart-select-trigger:hover{border-color:var(--accent-2)}
+html[data-theme] .dawaya-smart-select-arrow{color:var(--accent)}
+html[data-theme="dark"] .dawaya-smart-select-arrow{color:#f0a173}
+html[data-theme] .dawaya-smart-select-sheet{background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 24px 60px var(--shadow)}
+html[data-theme] .dawaya-smart-select-option{border-color:var(--line);background:var(--surface-2);color:var(--ink)}
+html[data-theme] .dawaya-smart-select-option small{color:var(--muted)}
+html[data-theme] .dawaya-smart-select-option.selected{border-color:var(--accent);background:var(--accent-soft)}
+
+/* الدفع والفريق والمظهر */
+html[data-theme] .payment-box{border-color:var(--line);background:var(--surface-2)}
+html[data-theme] .payment-proof-thumb,html[data-theme] .payment-proof-zoom img{background:var(--surface-2)}
+html[data-theme] .team-person{border-color:var(--line);background:var(--accent-soft)}
+html[data-theme] .team-code{color:var(--accent)}
+html[data-theme="dark"] .team-code{color:#f0a173}
+html[data-theme] .team-role-guide li,html[data-theme] .team-member{border-color:var(--line);background:var(--surface-2);color:var(--ink)}
+html[data-theme] .team-role-guide span{color:var(--muted)}
+html[data-theme] .appearance-options{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+html[data-theme] .appearance-options button{min-height:44px;font-weight:800}
+@media(max-width:400px){html[data-theme] .appearance-options{grid-template-columns:1fr}}
+html[data-theme] a{color:var(--accent)}
+html[data-theme="dark"] a{color:#f0a173}
+html[data-theme] .icon-btn em,html[data-theme] .tabs em,html[data-theme] .bottom-nav em,html[data-theme] .thread em{background:var(--danger);color:#fff}
+html[data-theme] .hero-bg::before{background:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:44px 44px;opacity:.35}

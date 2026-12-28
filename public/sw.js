@@ -1,4 +1,4 @@
-/* دوايا صيدليات — offline shell worker (v2).
+/* دوايا صيدليات — offline shell worker (v3).
  *
  * Owner rule: online = latest live version + live data; offline = the
  * last version opened online, same login, live things wait for the net.
@@ -12,7 +12,7 @@
  */
 
 const CACHE_PREFIX = 'dawaya-pharmacy-shell-';
-const SHELL_CACHE = CACHE_PREFIX + 'v2';
+const SHELL_CACHE = CACHE_PREFIX + 'v3';
 const NAV_TIMEOUT_MS = 2500;
 
 function isCacheableShell(res) {
@@ -50,6 +50,7 @@ async function precacheShell() {
   await cache.put('./', await storable(res));
   const urls = new Set([
     './manifest.webmanifest',
+    './theme-init.js',
     './brand/dawaya-icon.svg',
     './brand/dawaya-icon-192.png',
     './brand/dawaya-icon-512.png',
@@ -165,8 +166,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Brand/manifest: stale-while-revalidate.
-  if (url.pathname.startsWith('/brand/') || url.pathname.endsWith('manifest.webmanifest')) {
+  // Brand/manifest/theme-init: stale-while-revalidate.
+  if (url.pathname.startsWith('/brand/') || url.pathname.endsWith('manifest.webmanifest') || url.pathname.endsWith('/theme-init.js')) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE);
       const hit = await cache.match(req, { ignoreSearch: true });

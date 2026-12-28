@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 // دوايا صيدليات — modeled on the main Dawaya app's capacitor.config.ts
-// (com.dawaya.health / DAWAYA | دوايا / webDir dist / navy #101E36 splash+status bar).
+// (com.dawaya.health / DAWAYA | دوايا / webDir dist / warm-sandy #FBF3E9 splash+status bar).
 // Same web code becomes the mobile app, so site/code updates reach the app after cap sync.
 const config: CapacitorConfig = {
   appId: 'online.dawaya.pharmacy',
@@ -49,14 +49,14 @@ const config: CapacitorConfig = {
     SplashScreen: {
       launchShowDuration: 1800,
       launchAutoHide: true,
-      backgroundColor: '#101E36',
+      backgroundColor: '#FBF3E9',
       androidSplashResourceName: 'splash',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
     },
     StatusBar: {
-      style: 'DARK',
-      backgroundColor: '#101E36',
+      style: 'LIGHT',
+      backgroundColor: '#FBF3E9',
     },
   },
 };
