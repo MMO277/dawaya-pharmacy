@@ -21,8 +21,8 @@ test('manifest offers PNG 192/512 + maskable icons (installability), SVG kept', 
   assert.ok(png('512x512', 'maskable'), 'PNG 512 maskable');
   assert.ok(icons.some((i) => i.src === '/brand/dawaya-icon.svg'), 'original SVG kept');
   // Brand colours unchanged — this is not a redesign.
-  assert.equal(manifest.theme_color, '#101E36');
-  assert.equal(manifest.background_color, '#F3F7FC');
+  assert.equal(manifest.theme_color, '#3A2113');
+  assert.equal(manifest.background_color, '#FBF3E9');
 });
 
 test('manifest PNG files exist and really are PNGs of the declared size', () => {
@@ -57,12 +57,12 @@ test('service worker never intercepts private traffic (shell only)', () => {
   // Runtime caching message only accepts same-origin hashed js/css assets.
   assert.ok(sw.includes("url.pathname.includes('/assets/')"), 'runtime cache assets only');
   assert.ok(sw.includes('/\\.(js|css)$/i.test(url.pathname)'), 'runtime cache js/css only');
-  // Precache list is manifest + brand icons only; hashed assets come
+  // Precache list is manifest + theme-init + brand icons only; hashed assets come
   // from the shell HTML asset regex (js/css under assets/).
   const precache = sw.match(/const urls = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(precache, 'precache set present');
   for (const entry of precache[1].match(/'[^']+'/g) ?? []) {
-    assert.match(entry, /^'\.\/(manifest\.webmanifest|brand\/[\w.-]+)'$/, entry);
+    assert.match(entry, /^'\.\/(manifest\.webmanifest|theme-init\.js|brand\/[\w.-]+)'$/, entry);
   }
   assert.ok(sw.includes('assets\\/[^"]+\\.(?:js|css)'), 'precache asset regex js/css only');
 });

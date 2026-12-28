@@ -8,8 +8,8 @@
   "display": "standalone",
   "lang": "ar",
   "dir": "rtl",
-  "theme_color": "#101E36",
-  "background_color": "#F3F7FC",
+  "theme_color": "#3A2113",
+  "background_color": "#FBF3E9",
   "icons": [
     {
       "src": "/brand/dawaya-icon-192.png",

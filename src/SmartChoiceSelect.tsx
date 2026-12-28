@@ -96,7 +96,7 @@ export default function SmartChoiceSelect({
                     <span>{opt.label}</span>
                     {opt.description && <small>{opt.description}</small>}
                     {isSelected && (
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#059669"
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                         strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <polyline points="20 6 9 17 4 12" />
                       </svg>

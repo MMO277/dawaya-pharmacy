@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { UnslopIcon } from './UnslopIcons';
 import SmartChoiceSelect from './SmartChoiceSelect';
+import { APPEARANCE_OPTIONS, readAppearance, setAppearance, type AppearancePreference } from './theme';
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { auth, db, googleProvider, signInWithPopup, signInWithRedirect, signInWithCredential, getRedirectResult, onAuthStateChanged, signOut, doc, getDoc, getDocs, collection, query, where, onSnapshot, setDoc, updateDoc, runTransaction, writeBatch, limit, orderBy, type User } from './firebase';
@@ -2545,6 +2546,12 @@ function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDel
   toast: (m: string) => void; pharmacyId?: string;
 }) {
   const [linkMethod, setLinkMethod] = useState('excel');
+  // المظهر: فاتح افتراضيًا، والمستخدم بس هو اللي يغيّره من هنا.
+  const [appearance, setAppearanceState] = useState<AppearancePreference>(() => readAppearance());
+  const chooseAppearance = (value: AppearancePreference) => {
+    setAppearanceState(value);
+    setAppearance(value);
+  };
   const [feeDraft, setFeeDraft] = useState('');
   const canOperating = can(staffRole, 'manageOperating');
   const canDelivery = can(staffRole, 'manageDeliveryFee');
@@ -2591,6 +2598,26 @@ function Account({ uid, staffRole, prep, setPrep, savePrep, deliveryFee, saveDel
               <button className="primary" disabled title="رفع لوجو الصيدلية لسه مش مربوط بسجل الصيدلية">رفع اللوجو (غير متاح بعد)</button>
             </div></div>
           <p className="muted">رفع لوجو خاص بالصيدلية لسه مش مربوط بسجلها في السحابة، فمقفول بدل ما يتحفظ على الجهاز ده بس ويختفي. لوجو دوايا الأصلي هو الظاهر دلوقتي.</p>
+        </article>
+
+
+        <article className="card">
+          <h3>المظهر</h3>
+          <p className="muted">التطبيق بيفتح فاتح ويفضل فاتح لحد ما تغيّره بنفسك. «حسب الجهاز» بيخلي المظهر يتبع وضع موبايلك، ومش بيشتغل غير لو اخترته.</p>
+          <div className="appearance-options" role="radiogroup" aria-label="المظهر">
+            {APPEARANCE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={appearance === option.value}
+                className={appearance === option.value ? 'primary' : 'ghost'}
+                onClick={() => chooseAppearance(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </article>
 
         <article className="card">
