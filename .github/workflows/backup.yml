@@ -31,7 +31,7 @@ jobs:
           if tar -tzf backup/config-docs-rules.tar.gz | grep -E '(^|/)(\.env[^/]*|[^/]*\.(pem|key|p12|keystore|jks)|[^/]*service-account[^/]*\.json|google-services\.json)$'; then echo "::error::Secret-shaped file in backup allowlist"; exit 1; fi
           { echo "repo: $GITHUB_REPOSITORY"; echo "sha: $GITHUB_SHA"; echo "date-utc: $(date -u +%FT%TZ)"; git log -1 --format='head: %H %cI %s'; echo "source: repository copy only - live Firebase/Cloudflare config may differ"; } > backup/MANIFEST.txt
           (cd backup && sha256sum config-docs-rules.tar.gz MANIFEST.txt > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: 'backup-${{ github.run_id }}'
           path: backup/
