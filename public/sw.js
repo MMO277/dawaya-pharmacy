@@ -1,4 +1,4 @@
-/* دوايا صيدليات — offline shell worker (v3).
+/* دوايا صيدليات — offline shell worker (v4).
  *
  * Owner rule: online = latest live version + live data; offline = the
  * last version opened online, same login, live things wait for the net.
@@ -12,7 +12,7 @@
  */
 
 const CACHE_PREFIX = 'dawaya-pharmacy-shell-';
-const SHELL_CACHE = CACHE_PREFIX + 'v3';
+const SHELL_CACHE = CACHE_PREFIX + 'v4';
 const NAV_TIMEOUT_MS = 2500;
 
 function isCacheableShell(res) {
