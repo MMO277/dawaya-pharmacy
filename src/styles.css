@@ -612,6 +612,6 @@ html[data-theme] .hero-bg::before{background:linear-gradient(var(--line) 1px,tra
 
 /* رابط تحميل تطبيق الأندرويد على شاشة الدخول (زي /apk في موقع دوايا الأساسي) */
 .login-download{display:grid;gap:6px;max-width:448px;margin-top:14px}
-.login-download a{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);color:#fff;font-weight:800;padding:12px 18px;border-radius:999px;text-decoration:none;transition:background .2s ease,transform .2s ease}
-.login-download a:hover{background:rgba(255,255,255,.22);transform:translateY(-1px)}
-.login-download small{color:rgba(255,255,255,.7);text-align:center}
+.login-download a,html[data-theme] .login-download a{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--surface,#fff);border:1.5px solid var(--line,#e3d8c6);color:var(--ink,#0d1f38);font-weight:800;padding:12px 18px;border-radius:999px;text-decoration:none;transition:background .2s ease,transform .2s ease,box-shadow .2s ease;box-shadow:0 6px 18px rgba(16,30,54,.10)}
+.login-download a:hover{transform:translateY(-1px);box-shadow:0 10px 24px rgba(16,30,54,.16)}
+.login-download small,html[data-theme] .login-download small{color:var(--muted,#5b6b80);text-align:center}
