@@ -916,13 +916,18 @@ function Login({ authError, setAuthError }: { authError: string; setAuthError: (
           <div className="phone-tiles"><div><strong>0</strong><span>طلبات النهاردة</span><small>لسه مفيش طلبات شغالة</small></div><div><strong>٠ ج.م</strong><span>إيراد اليوم</span></div><div><strong>—</strong><span>متوسط الطلب</span></div></div>
           <div className="phone-order"><div className="row between"><b>طلب جديد — مستني قرارك</b><span className="pill warn">دلوقتي</span></div>
           <p>معاه روشتة · الدفع بالوسيلة اللي صيدليتك مفعّلاها</p><div className="phone-progress"><i /></div>
-          <div className="row"><button className="primary grow">اقبل وابدأ التجهيز</button><button className="danger-btn">ارفض</button></div></div>
+          <div className="row"><span className="primary grow" style={{textAlign:'center',opacity:.65}}>اقبل وابدأ التجهيز</span><span className="danger-btn" style={{opacity:.65}}>ارفض</span></div></div>
           <p className="phone-chat">العميل بيكلمك في محادثة الروشتة، والبديل والتسعير بيوصلوه على طول.</p>
-          <small className="phone-caption">معاينة حية لشكل الداشبورد بعد تسجيل الدخول</small>
-          <span className="float-chip chip-a"><UnslopIcon name="bell" size={15} /> طلب جديد وصل صيدليتك</span>
-          <span className="float-chip chip-b"><UnslopIcon name="check" size={15} /> الروشتة اتسعّرت واتبعتت للعميل</span>
+          <small className="phone-caption">معاينة توضيحية لشكل الداشبورد بعد تسجيل الدخول — للعرض فقط</small>
+          <span className="float-chip chip-a"><UnslopIcon name="bell" size={15} /> تنبيه عند وصول طلب جديد</span>
+          <span className="float-chip chip-b"><UnslopIcon name="check" size={15} /> تسعير الروشتة وإرساله للعميل</span>
         </div>
       </section>
+      <footer className="login-footer" style={{display:'flex',gap:'16px',justifyContent:'center',flexWrap:'wrap',padding:'16px'}}>
+        <a href="https://dawaya.online/privacy" target="_blank" rel="noreferrer">سياسة الخصوصية</a>
+        <a href="https://dawaya.online/terms" target="_blank" rel="noreferrer">الشروط والأحكام</a>
+        <a href="https://dawaya.online/contact" target="_blank" rel="noreferrer">الدعم والتواصل</a>
+      </footer>
     </main>
   );
 }
